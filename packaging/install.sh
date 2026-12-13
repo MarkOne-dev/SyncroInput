@@ -64,6 +64,15 @@ if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
 fi
 
 echo "Installing systemd user service unit..."
+if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
+  TARGET_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6)"
+  if [[ -n "${TARGET_HOME}" ]]; then
+    install -d -m 700 "${TARGET_HOME}/.config/syncroinput"
+    if [[ "$(id -u)" -eq 0 ]]; then
+      chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config/syncroinput"
+    fi
+  fi
+fi
 sudo install -Dm644 "${SCRIPT_DIR}/systemd/syncroinput.service" /usr/lib/systemd/user/syncroinput.service
 
 echo "Installing application icon and desktop launcher..."
