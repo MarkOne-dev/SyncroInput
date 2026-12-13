@@ -1,0 +1,4 @@
+[SyncroInput]
+title=SyncroInput
+description=Ultra-low-latency peer-to-peer software KVM (TCP control, UDP motion, LAN radar)
+ports=24800/tcp|24801:24802/udp

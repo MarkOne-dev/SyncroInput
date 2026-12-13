@@ -22,7 +22,12 @@ impl SyncroApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { ipc_client::fetch_snapshot(&socket) })
+                .spawn(async move {
+                    if sync_forms {
+                        ipc_client::ensure_daemon_running(&socket);
+                    }
+                    ipc_client::fetch_snapshot(&socket)
+                })
                 .await;
 
             let _ = this.update_in(cx, |app, window, cx| {

@@ -86,6 +86,38 @@ if command -v update-desktop-database >/dev/null 2>&1; then
   sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
 
+if [[ -d /etc/ufw/applications.d ]]; then
+  echo "Installing UFW application profile..."
+  sudo install -Dm644 "${SCRIPT_DIR}/firewall/syncroinput.ufw" /etc/ufw/applications.d/syncroinput
+fi
+
+if [[ -d /usr/lib/firewalld/services ]]; then
+  echo "Installing firewalld service profile..."
+  sudo install -Dm644 "${SCRIPT_DIR}/firewall/syncroinput.xml" /usr/lib/firewalld/services/syncroinput.xml
+fi
+
+# Offer explicit opt-in LAN-only firewall configuration when a firewall is active.
+if command -v ufw >/dev/null 2>&1 && sudo ufw status 2>/dev/null | grep -q "Status: active"; then
+  read -r -p "Detected active UFW firewall. Allow SyncroInput on private LAN ranges only? [y/N] " reply
+  if [[ "${reply}" =~ ^[Yy]$ ]]; then
+    for subnet in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do
+      sudo ufw allow from "${subnet}" to any app SyncroInput >/dev/null
+    done
+    # Allow link-local IPv4 multicast beacons for LAN radar discovery.
+    sudo ufw allow to 239.255.77.77 port 24802 proto udp >/dev/null
+    sudo ufw reload >/dev/null
+    echo "UFW rules added for SyncroInput (private LAN only)."
+  fi
+elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  read -r -p "Detected active firewalld. Allow SyncroInput service in the default zone? [y/N] " reply
+  if [[ "${reply}" =~ ^[Yy]$ ]]; then
+    sudo firewall-cmd --reload >/dev/null
+    sudo firewall-cmd --permanent --add-service=syncroinput >/dev/null
+    sudo firewall-cmd --reload >/dev/null
+    echo "firewalld rule added for SyncroInput."
+  fi
+fi
+
 cat <<'EOF'
 
 SyncroInput installation complete!
