@@ -13,14 +13,15 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-chacha20poly1305 = "0.10"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+chacha20poly1305 = "0.11"
+ed25519-dalek = "3"
 evdev = "0.13"
+getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
-toml = "0.8"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+toml = "1"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [workspace.lints.rust]
 missing_docs = "deny"

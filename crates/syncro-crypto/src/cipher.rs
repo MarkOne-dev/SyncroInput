@@ -1,4 +1,4 @@
-use chacha20poly1305::aead::{Aead, KeyInit, OsRng};
+use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -28,11 +28,14 @@ pub struct EphemeralKeypair {
 }
 
 impl EphemeralKeypair {
-    /// Generates a new random ephemeral X25519 keypair.
-    pub fn generate() -> Self {
-        Self {
-            secret: StaticSecret::random_from_rng(OsRng),
-        }
+    /// Generates a new random ephemeral X25519 keypair using the OS CSPRNG.
+    pub fn generate() -> Result<Self, CryptoError> {
+        let mut secret_bytes = [0u8; KEY_LEN];
+        getrandom::fill(&mut secret_bytes)
+            .map_err(|err| CryptoError::RandomFailure(err.to_string()))?;
+        Ok(Self {
+            secret: StaticSecret::from(secret_bytes),
+        })
     }
 
     /// Returns the raw 32-byte ephemeral public key to send in the handshake.
@@ -61,7 +64,7 @@ impl SessionCipher {
     /// Constructs a session cipher from a 32-byte symmetric key.
     pub fn from_key(key: [u8; KEY_LEN]) -> Self {
         Self {
-            cipher: ChaCha20Poly1305::new(Key::from_slice(&key)),
+            cipher: ChaCha20Poly1305::new(&Key::from(key)),
         }
     }
 
@@ -74,7 +77,7 @@ impl SessionCipher {
     ) -> Result<Vec<u8>, CryptoError> {
         let nonce = build_nonce(channel, sequence);
         self.cipher
-            .encrypt(Nonce::from_slice(&nonce), plaintext)
+            .encrypt(&Nonce::from(nonce), plaintext)
             .map_err(|_| CryptoError::EncryptionFailed)
     }
 
@@ -87,7 +90,7 @@ impl SessionCipher {
     ) -> Result<Vec<u8>, CryptoError> {
         let nonce = build_nonce(channel, sequence);
         self.cipher
-            .decrypt(Nonce::from_slice(&nonce), ciphertext)
+            .decrypt(&Nonce::from(nonce), ciphertext)
             .map_err(|_| CryptoError::DecryptionFailed)
     }
 }
