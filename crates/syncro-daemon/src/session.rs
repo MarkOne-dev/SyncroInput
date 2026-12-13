@@ -2,7 +2,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use syncro_config::PeerPosition;
-use syncro_core::{Action, ControlState, EdgeDetector, SessionStateMachine, StateEvent};
+use syncro_core::{
+    Action, ClipboardBackend, ClipboardPayload, ControlState, EdgeDetector, SessionStateMachine,
+    StateEvent,
+};
 use syncro_input::VirtualInputDevice;
 use syncro_net::EstablishedSession;
 use syncro_protocol::{InputEvent, Message};
@@ -10,6 +13,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::interval;
 
+use crate::clipboard::{ClipboardTracker, SystemClipboardBackend, effective_max_bytes};
 use crate::edge::RelativeEdgeDetector;
 use crate::input_loop::LocalInputEvent;
 use crate::ipc_server::{DaemonState, SessionCommand};
@@ -38,7 +42,7 @@ pub async fn run_session(
     };
 
     let peer_name = session.peer.node_name.clone();
-    let (edge_switch_enabled, peer_position) = {
+    let (edge_switch_enabled, peer_position, clipboard_enabled, clipboard_max_bytes) = {
         let mut guard = state.lock().await;
         guard.connected_peer = Some(peer_name.clone());
         guard.control_state = ControlState::Idle;
@@ -49,12 +53,35 @@ pub async fn run_session(
             .find(|p| p.name == peer_name)
             .map(|p| p.position)
             .unwrap_or(PeerPosition::Right);
-        (guard.config.input.edge_switch_enabled, position)
+        (
+            guard.config.input.edge_switch_enabled,
+            position,
+            guard.config.clipboard.enabled,
+            effective_max_bytes(guard.config.clipboard.max_bytes),
+        )
     };
     let send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
     let return_edge = RelativeEdgeDetector::edge_for_position(peer_position.opposite());
     let mut local_edge_detector = RelativeEdgeDetector::default_screen();
     let mut remote_edge_detector = RelativeEdgeDetector::default_screen();
+
+    let clipboard_backend = SystemClipboardBackend::detect();
+    let clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
+    let mut clipboard_tracker = ClipboardTracker::default();
+    if clipboard_active {
+        println!(
+            "clipboard sync active (backend={}, max_bytes={clipboard_max_bytes})",
+            clipboard_backend.backend_name()
+        );
+        let reader = clipboard_backend.clone();
+        if let Ok(Ok(Some(initial))) = tokio::task::spawn_blocking(move || reader.read()).await
+            && initial.data.len() <= clipboard_max_bytes
+        {
+            clipboard_tracker.record_if_changed(&initial.data);
+        }
+    } else if clipboard_enabled {
+        println!("clipboard sync unavailable (no wl-clipboard, xclip, or xsel found)");
+    }
 
     let mut udp = session.attach_udp_socket(udp_socket);
     let mut virtual_dev = match VirtualInputDevice::create() {
@@ -69,6 +96,8 @@ pub async fn run_session(
     let started_at = Instant::now();
     let mut heartbeat_tick = interval(heartbeat_interval);
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut clipboard_tick = interval(Duration::from_millis(500));
+    clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     println!("session active with peer '{peer_name}' (udp={})", udp.remote_addr());
 
@@ -98,6 +127,31 @@ pub async fn run_session(
                     &state,
                     sm.state(),
                 ).await;
+            }
+            _ = clipboard_tick.tick(), if clipboard_active => {
+                let reader = clipboard_backend.clone();
+                if let Ok(Ok(Some(payload))) = tokio::task::spawn_blocking(move || reader.read()).await
+                    && payload.data.len() <= clipboard_max_bytes
+                    && clipboard_tracker.record_if_changed(&payload.data)
+                {
+                    let byte_len = payload.data.len() as u32;
+                    let offer = Message::ClipboardOffer {
+                        mime_type: payload.mime_type.clone(),
+                        byte_len,
+                    };
+                    let data_msg = Message::ClipboardData {
+                        mime_type: payload.mime_type,
+                        data: payload.data,
+                    };
+                    if let Err(err) = session.tcp.send(&offer).await {
+                        eprintln!("failed sending clipboard offer to '{peer_name}': {err}");
+                        break;
+                    }
+                    if let Err(err) = session.tcp.send(&data_msg).await {
+                        eprintln!("failed sending clipboard data to '{peer_name}': {err}");
+                        break;
+                    }
+                }
             }
             Some(local_ev) = local_input_rx.recv() => {
                 let now = started_at.elapsed();
@@ -178,6 +232,24 @@ pub async fn run_session(
                             && let Err(err) = dev.inject(event)
                         {
                             eprintln!("failed injecting TCP input event: {err}");
+                        }
+                    }
+                    Message::ClipboardData { mime_type, data } => {
+                        if clipboard_active
+                            && data.len() <= clipboard_max_bytes
+                            && clipboard_tracker.record_if_changed(&data)
+                        {
+                            let mut writer = clipboard_backend.clone();
+                            let payload = ClipboardPayload { mime_type, data };
+                            match tokio::task::spawn_blocking(move || writer.write(&payload)).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(err)) => {
+                                    eprintln!("failed writing clipboard payload: {err}");
+                                }
+                                Err(err) => {
+                                    eprintln!("clipboard write task failed: {err}");
+                                }
+                            }
                         }
                     }
                     Message::Disconnect { reason } => {
