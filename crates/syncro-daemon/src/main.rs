@@ -258,6 +258,7 @@ async fn run() -> Result<(), String> {
                         &mut local_input_rx,
                         &mut cmd_rx,
                         &grab_tx,
+                        &mut config_changed_rx,
                         &mut shutdown_rx,
                     )
                     .await;

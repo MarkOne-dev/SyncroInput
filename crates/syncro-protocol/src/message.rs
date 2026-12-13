@@ -58,6 +58,13 @@ pub enum Message {
         /// Raw content bytes.
         data: Vec<u8>,
     },
+    /// Synchronizes physical screen layout and primary/secondary role between peers.
+    LayoutSync {
+        /// Position of the remote peer relative to the sender (`0=Left, 1=Right, 2=Top, 3=Bottom`).
+        peer_position: u8,
+        /// Sender node role (`0=Auto, 1=Primary, 2=Secondary`).
+        sender_role: u8,
+    },
     /// Graceful session termination signal.
     Disconnect {
         /// Optional human-readable disconnect reason.
@@ -79,6 +86,7 @@ impl Message {
             Self::Input(_) => MessageType::InputEvent,
             Self::ClipboardOffer { .. } => MessageType::ClipboardOffer,
             Self::ClipboardData { .. } => MessageType::ClipboardData,
+            Self::LayoutSync { .. } => MessageType::LayoutSync,
             Self::Disconnect { .. } => MessageType::Disconnect,
         }
     }
@@ -155,6 +163,13 @@ impl Message {
                 })?;
                 out.extend_from_slice(&len.to_be_bytes());
                 out.extend_from_slice(data);
+            }
+            Self::LayoutSync {
+                peer_position,
+                sender_role,
+            } => {
+                out.push(*peer_position);
+                out.push(*sender_role);
             }
             Self::Disconnect { reason } => {
                 encode_str_u16(out, reason)?;
@@ -243,6 +258,19 @@ impl Message {
                 Ok(Self::ClipboardData {
                     mime_type,
                     data: data_bytes.to_vec(),
+                })
+            }
+            MessageType::LayoutSync => {
+                if payload.len() < 2 {
+                    return Err(ProtocolError::UnexpectedEof {
+                        expected: 2,
+                        actual: payload.len(),
+                    });
+                }
+                ensure_empty(&payload[2..])?;
+                Ok(Self::LayoutSync {
+                    peer_position: payload[0],
+                    sender_role: payload[1],
                 })
             }
             MessageType::Disconnect => {
