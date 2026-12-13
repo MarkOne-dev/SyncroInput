@@ -1,0 +1,5 @@
+/target
+/.agents/skills/
+/skills-lock.json
+/.idea/
+
