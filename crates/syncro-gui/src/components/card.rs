@@ -1,5 +1,5 @@
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::{Context, Div, ParentElement as _, Styled as _, div};
+use gpui_kit::{Context, Div, Styled as _, div};
 
 /// Returns a themed card container with consistent padding, radius, and border.
 pub fn card_container<T: 'static>(cx: &Context<T>) -> Div {

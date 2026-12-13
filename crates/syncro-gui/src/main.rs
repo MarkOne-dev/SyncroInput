@@ -1,7 +1,11 @@
 //! SyncroInput desktop configuration and control application built with GPUI Kit.
 
 mod app;
+mod components;
+mod config_form;
 mod ipc_client;
+mod types;
+mod views;
 
 use app::SyncroApp;
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions, px, size};
