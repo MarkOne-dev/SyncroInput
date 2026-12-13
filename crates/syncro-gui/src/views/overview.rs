@@ -4,8 +4,9 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div};
+use syncro_ipc::NearbyPeerInfo;
 
-use crate::components::card_container;
+use crate::components::{card_container, render_radar};
 
 /// Data needed to render the Overview dashboard view.
 pub struct OverviewProps<'a> {
@@ -14,15 +15,24 @@ pub struct OverviewProps<'a> {
     pub socket_path: String,
     pub connected_peer: Option<&'a str>,
     pub daemon_online: bool,
+    pub discoverable: bool,
+    pub nearby_peers: &'a [NearbyPeerInfo],
 }
 
-/// Renders the Overview view with local identity, fingerprint copy, and quick controls.
+/// Event callbacks emitted by the Overview view.
+pub struct OverviewCallbacks<T: 'static> {
+    pub on_toggle_discoverable: fn(&mut T, bool, &mut Window, &mut Context<T>),
+    pub on_pair_nearby: fn(&mut T, NearbyPeerInfo, &mut Window, &mut Context<T>),
+    pub on_copy_fingerprint: fn(&mut T, String, &mut Context<T>),
+    pub on_switch_control: fn(&mut T, &mut Window, &mut Context<T>),
+    pub on_manage_peers: fn(&mut T, &mut Context<T>),
+}
+
+/// Renders the Overview view with the live visual LAN radar, identity, and session control.
 pub fn render_overview<T: 'static>(
     props: OverviewProps<'_>,
+    callbacks: OverviewCallbacks<T>,
     cx: &mut Context<T>,
-    on_copy_fingerprint: impl Fn(&mut T, String, &mut Context<T>) + 'static,
-    on_switch_control: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-    on_manage_peers: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let fg = theme.foreground;
@@ -34,10 +44,55 @@ pub fn render_overview<T: 'static>(
     let fingerprint = props.fingerprint.to_owned();
     let fingerprint_for_copy = fingerprint.clone();
 
+    let on_copy_fingerprint = callbacks.on_copy_fingerprint;
+    let on_switch_control = callbacks.on_switch_control;
+    let on_manage_peers = callbacks.on_manage_peers;
+
     div()
         .flex()
         .flex_col()
         .gap_4()
+        .child(render_radar(
+            props.node_name,
+            props.nearby_peers,
+            props.discoverable,
+            cx,
+            callbacks.on_toggle_discoverable,
+            callbacks.on_pair_nearby,
+        ))
+        .child(
+            card_container(cx)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(fg)
+                        .child("Session Control"),
+                )
+                .child(div().text_sm().text_color(muted_fg).child(peer_text))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("overview-switch")
+                                .primary()
+                                .label("Switch Control")
+                                .disabled(!props.daemon_online)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_switch_control(this, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("overview-configure-peers")
+                                .outline()
+                                .label("Manage Peers")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    on_manage_peers(this, cx);
+                                })),
+                        ),
+                ),
+        )
         .child(
             card_container(cx)
                 .child(
@@ -92,39 +147,6 @@ pub fn render_overview<T: 'static>(
                         .text_sm()
                         .child(div().text_color(muted_fg).child("IPC Socket"))
                         .child(div().text_xs().text_color(muted_fg).child(props.socket_path)),
-                ),
-        )
-        .child(
-            card_container(cx)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(fg)
-                        .child("Session Control"),
-                )
-                .child(div().text_sm().text_color(muted_fg).child(peer_text))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            Button::new("overview-switch")
-                                .primary()
-                                .label("Switch Control")
-                                .disabled(!props.daemon_online)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    on_switch_control(this, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("overview-configure-peers")
-                                .outline()
-                                .label("Manage Peers")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    on_manage_peers(this, cx);
-                                })),
-                        ),
                 ),
         )
 }

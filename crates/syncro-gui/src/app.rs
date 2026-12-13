@@ -11,8 +11,9 @@ use syncro_ipc::{IpcRequest, NearbyPeerInfo, default_socket_path};
 use crate::components::{render_feedback_banner, render_header, render_sidebar};
 use crate::types::{Feedback, NavSection};
 use crate::views::{
-    InputSettingsState, NetworkSettingsState, OverviewProps, PeersCallbacks, PeersFormState,
-    PeersViewProps, render_input_settings, render_network_settings, render_overview, render_peers,
+    InputSettingsState, NetworkSettingsState, OverviewCallbacks, OverviewProps, PeersCallbacks,
+    PeersFormState, PeersViewProps, render_input_settings, render_network_settings,
+    render_overview, render_peers,
 };
 
 /// Root view coordinating `syncrod` session state, section forms, and shell layout.
@@ -87,23 +88,31 @@ impl Render for SyncroApp {
                     socket_path: self.socket_path.display().to_string(),
                     connected_peer: self.connected_peer.as_deref(),
                     daemon_online,
+                    discoverable: self.discoverable,
+                    nearby_peers: &self.nearby_peers,
                 };
-                render_overview(
-                    props,
-                    cx,
-                    |app, fingerprint, cx| {
+                let callbacks = OverviewCallbacks::<Self> {
+                    on_toggle_discoverable: |app, enabled, window, cx| {
+                        app.set_discoverable(enabled, window, cx);
+                    },
+                    on_pair_nearby: |app, peer, window, cx| {
+                        app.pair_nearby_peer(peer, window, cx);
+                    },
+                    on_copy_fingerprint: |app, fingerprint, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(fingerprint));
                         app.feedback =
                             Some(Feedback::Info("Fingerprint copied to clipboard.".into()));
                         cx.notify();
                     },
-                    |app, window, cx| app.send_action(IpcRequest::SwitchControl, window, cx),
-                    |app, cx| {
+                    on_switch_control: |app, window, cx| {
+                        app.send_action(IpcRequest::SwitchControl, window, cx);
+                    },
+                    on_manage_peers: |app, cx| {
                         app.section = NavSection::Peers;
                         cx.notify();
                     },
-                )
-                .into_any_element()
+                };
+                render_overview(props, callbacks, cx).into_any_element()
             }
             NavSection::Peers => {
                 let props = PeersViewProps {
