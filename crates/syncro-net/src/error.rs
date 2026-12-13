@@ -1,5 +1,5 @@
 use thiserror::Error;
-use syncro_crypto::CryptoError;
+use syncro_crypto::{CryptoError, KEY_LEN};
 use syncro_protocol::ProtocolError;
 
 /// Errors returned by SyncroInput's hybrid TCP/UDP networking layer.
@@ -19,6 +19,8 @@ pub enum NetError {
     UntrustedPeer {
         /// Node label reported by the peer.
         peer_id: String,
+        /// Presented raw Ed25519 public key.
+        public_key: [u8; KEY_LEN],
         /// Presented SHA-256 hex fingerprint.
         fingerprint: String,
     },

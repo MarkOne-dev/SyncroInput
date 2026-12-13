@@ -1,12 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use syncro_config::{AppConfig, save_to_file};
 use syncro_core::ControlState;
 use syncro_crypto::{IdentityKeypair, KEY_LEN, KnownPeers};
-use syncro_ipc::{IpcRequest, IpcResponse, NearbyPeerInfo, decode_line, encode_line};
+use syncro_ipc::{
+    IpcRequest, IpcResponse, NearbyPeerInfo, PendingPairingInfo, decode_line, encode_line,
+};
 use syncro_net::NearbyPeerRegistry;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -21,6 +23,9 @@ pub enum SessionCommand {
     ReleaseControl,
 }
 
+/// Maximum lifetime of an unanswered SAS pairing prompt.
+pub const PAIRING_TTL: Duration = Duration::from_secs(30);
+
 /// Shared daemon state visible to both the IPC server and the session runtime.
 pub struct DaemonState {
     pub config: AppConfig,
@@ -32,6 +37,7 @@ pub struct DaemonState {
     pub connected_peer: Option<String>,
     pub discoverable: bool,
     pub nearby_peers: NearbyPeerRegistry,
+    pub pending_pairing: Option<(PendingPairingInfo, Instant)>,
     pub command_tx: mpsc::Sender<SessionCommand>,
     pub config_changed_tx: watch::Sender<u64>,
 }
@@ -173,6 +179,50 @@ async fn process_ipc_request(
             IpcResponse::NearbyPeers {
                 peers,
                 discoverable: guard.discoverable,
+            }
+        }
+        IpcRequest::GetPendingPairing => {
+            let mut guard = state.lock().await;
+            if let Some((_, created_at)) = &guard.pending_pairing
+                && created_at.elapsed() > PAIRING_TTL
+            {
+                guard.pending_pairing = None;
+            }
+            let pairing = guard.pending_pairing.as_ref().map(|(info, _)| info.clone());
+            IpcResponse::PendingPairing { pairing }
+        }
+        IpcRequest::RespondPairing { peer_id, accept } => {
+            let mut guard = state.lock().await;
+            let Some((info, created_at)) = guard.pending_pairing.take() else {
+                return IpcResponse::Error {
+                    message: "no pending pairing request".to_owned(),
+                };
+            };
+            if info.peer_id != peer_id || created_at.elapsed() > PAIRING_TTL {
+                return IpcResponse::Error {
+                    message: "pairing request expired or does not match peer".to_owned(),
+                };
+            }
+            if !accept {
+                return IpcResponse::Ok {
+                    message: format!("rejected pairing with '{peer_id}'"),
+                };
+            }
+            match decode_public_key_hex(&info.public_key_hex) {
+                Ok(key) => {
+                    guard.known_peers.trust(&peer_id, key);
+                    if let Err(err) = guard.known_peers.save_to_file(&guard.known_peers_path) {
+                        return IpcResponse::Error {
+                            message: format!("failed to persist known_peers: {err}"),
+                        };
+                    }
+                    let next_rev = guard.config_changed_tx.borrow().wrapping_add(1);
+                    let _ = guard.config_changed_tx.send(next_rev);
+                    IpcResponse::Ok {
+                        message: format!("paired with '{peer_id}'"),
+                    }
+                }
+                Err(message) => IpcResponse::Error { message },
             }
         }
         IpcRequest::SetDiscoverable { enabled } => {

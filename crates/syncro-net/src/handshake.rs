@@ -235,6 +235,7 @@ fn verify_tofu(
             } else {
                 Err(NetError::UntrustedPeer {
                     peer_id: peer_id.to_owned(),
+                    public_key: *peer_pub,
                     fingerprint,
                 })
             }
