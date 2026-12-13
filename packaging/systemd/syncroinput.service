@@ -9,6 +9,7 @@ ExecStart=/usr/local/bin/syncrod
 Restart=on-failure
 RestartSec=2
 ConfigurationDirectory=syncroinput
+ConfigurationDirectoryMode=0700
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
