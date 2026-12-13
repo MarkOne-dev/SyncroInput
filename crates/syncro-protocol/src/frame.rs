@@ -1,7 +1,7 @@
 use crate::error::ProtocolError;
 
 /// Two-byte magic prefix identifying SyncroInput protocol frames (`"SI"`).
-pub const PROTOCOL_MAGIC: [u8; 2] = [b'S', b'I'];
+pub const PROTOCOL_MAGIC: [u8; 2] = *b"SI";
 
 /// Current wire protocol version.
 pub const PROTOCOL_VERSION: u8 = 1;

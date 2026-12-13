@@ -37,7 +37,7 @@ fn header_decode_should_fail_when_magic_invalid() {
     bytes[0] = b'X';
 
     let err = FrameHeader::decode(&bytes).expect_err("invalid magic must fail");
-    assert_eq!(err, ProtocolError::InvalidMagic { found: [b'X', b'I'] });
+    assert_eq!(err, ProtocolError::InvalidMagic { found: *b"XI" });
 }
 
 #[test]
