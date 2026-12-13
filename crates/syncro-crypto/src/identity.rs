@@ -119,6 +119,25 @@ pub fn fingerprint_sha256(public_key: &[u8; KEY_LEN]) -> String {
     encode_hex(&digest)
 }
 
+/// Derives a symmetric 6-digit Short Authentication String (SAS) formatted as `"123 456"`.
+///
+/// The two public keys are sorted lexicographically before hashing so both peers
+/// always display the identical verification code during pairing.
+pub fn derive_sas_code(key_a: &[u8; KEY_LEN], key_b: &[u8; KEY_LEN]) -> String {
+    let (first, second) = if key_a <= key_b {
+        (key_a, key_b)
+    } else {
+        (key_b, key_a)
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(b"syncroinput-sas-v1");
+    hasher.update(first);
+    hasher.update(second);
+    let digest = hasher.finalize();
+    let value = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    format!("{:03} {:03}", value / 1_000, value % 1_000)
+}
+
 /// Encodes raw bytes as lowercase hexadecimal.
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
