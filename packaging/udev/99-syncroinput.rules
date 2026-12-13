@@ -1,0 +1,8 @@
+# Grant members of the 'input' group read/write access to /dev/uinput
+# so SyncroInput can inject virtual keyboard and mouse events without running as root.
+#
+# Install:
+#   sudo cp 99-syncroinput.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#   sudo usermod -aG input $USER
+KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"
