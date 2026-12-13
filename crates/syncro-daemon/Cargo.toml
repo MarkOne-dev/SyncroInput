@@ -1,0 +1,21 @@
+[package]
+name = "syncro-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "syncrod"
+path = "src/main.rs"
+
+[dependencies]
+syncro-config = { path = "../syncro-config" }
+syncro-core = { path = "../syncro-core" }
+syncro-crypto = { path = "../syncro-crypto" }
+syncro-input = { path = "../syncro-input" }
+syncro-ipc = { path = "../syncro-ipc" }
+syncro-net = { path = "../syncro-net" }
+tokio.workspace = true
+
+[lints]
+workspace = true
