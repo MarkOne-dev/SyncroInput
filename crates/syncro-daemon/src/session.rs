@@ -1,14 +1,16 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use syncro_core::{Action, ControlState, SessionStateMachine, StateEvent};
+use syncro_config::PeerPosition;
+use syncro_core::{Action, ControlState, EdgeDetector, SessionStateMachine, StateEvent};
 use syncro_input::VirtualInputDevice;
 use syncro_net::EstablishedSession;
-use syncro_protocol::Message;
+use syncro_protocol::{InputEvent, Message};
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::interval;
 
+use crate::edge::RelativeEdgeDetector;
 use crate::input_loop::LocalInputEvent;
 use crate::ipc_server::{DaemonState, SessionCommand};
 
@@ -36,11 +38,23 @@ pub async fn run_session(
     };
 
     let peer_name = session.peer.node_name.clone();
-    {
+    let (edge_switch_enabled, peer_position) = {
         let mut guard = state.lock().await;
         guard.connected_peer = Some(peer_name.clone());
         guard.control_state = ControlState::Idle;
-    }
+        let position = guard
+            .config
+            .peers
+            .iter()
+            .find(|p| p.name == peer_name)
+            .map(|p| p.position)
+            .unwrap_or(PeerPosition::Right);
+        (guard.config.input.edge_switch_enabled, position)
+    };
+    let send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
+    let return_edge = RelativeEdgeDetector::edge_for_position(peer_position.opposite());
+    let mut local_edge_detector = RelativeEdgeDetector::default_screen();
+    let mut remote_edge_detector = RelativeEdgeDetector::default_screen();
 
     let mut udp = session.attach_udp_socket(udp_socket);
     let mut virtual_dev = match VirtualInputDevice::create() {
@@ -107,6 +121,18 @@ pub async fn run_session(
                                 eprintln!("failed forwarding input to '{peer_name}': {err}");
                                 break;
                             }
+                        } else if sm.state() == ControlState::Idle
+                            && edge_switch_enabled
+                            && let InputEvent::MouseMotion { dx, dy } = event
+                        {
+                            local_edge_detector.apply_motion(dx, dy);
+                            if let Ok(Some(edge)) = local_edge_detector.poll_edge()
+                                && edge == send_edge
+                            {
+                                local_edge_detector.recenter();
+                                let actions = sm.handle(StateEvent::LocalSwitchHotkey, now);
+                                execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                            }
                         }
                     }
                 }
@@ -164,10 +190,24 @@ pub async fn run_session(
             udp_res = udp.recv_motion() => {
                 if let Ok((_, event)) = udp_res
                     && sm.state() == ControlState::Receiving
-                    && let Some(dev) = virtual_dev.as_mut()
-                    && let Err(err) = dev.inject(event)
                 {
-                    eprintln!("failed injecting UDP motion event: {err}");
+                    if let Some(dev) = virtual_dev.as_mut()
+                        && let Err(err) = dev.inject(event)
+                    {
+                        eprintln!("failed injecting UDP motion event: {err}");
+                    }
+                    if edge_switch_enabled
+                        && let InputEvent::MouseMotion { dx, dy } = event
+                    {
+                        remote_edge_detector.apply_motion(dx, dy);
+                        if let Ok(Some(edge)) = remote_edge_detector.poll_edge()
+                            && edge == return_edge
+                        {
+                            remote_edge_detector.recenter();
+                            let actions = sm.handle(StateEvent::PanicHotkey, started_at.elapsed());
+                            execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                        }
+                    }
                 }
             }
         }
