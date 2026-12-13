@@ -4,6 +4,7 @@
 //! capture/injection, encrypted hybrid networking (`TCP_NODELAY` + AEAD UDP),
 //! and local Unix Domain Socket IPC for `syncro-gui`.
 
+mod clipboard;
 mod edge;
 mod input_loop;
 mod ipc_server;
