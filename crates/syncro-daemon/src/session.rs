@@ -7,7 +7,7 @@ use syncro_core::{
     StateEvent,
 };
 use syncro_input::VirtualInputDevice;
-use syncro_net::EstablishedSession;
+use syncro_net::{EstablishedSession, NetError};
 use syncro_protocol::{InputEvent, Message};
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -202,9 +202,16 @@ pub async fn run_session(
             }
             tcp_res = session.tcp.recv() => {
                 let now = started_at.elapsed();
-                let Ok((_, message)) = tcp_res else {
-                    println!("peer '{peer_name}' disconnected");
-                    break;
+                let message = match tcp_res {
+                    Ok((_, message)) => message,
+                    Err(NetError::ConnectionClosed) => {
+                        println!("peer '{peer_name}' disconnected");
+                        break;
+                    }
+                    Err(err) => {
+                        eprintln!("peer '{peer_name}' TCP receive error: {err}");
+                        break;
+                    }
                 };
                 match message {
                     Message::Heartbeat { timestamp_ms } => {
