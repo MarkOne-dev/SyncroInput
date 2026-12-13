@@ -1,11 +1,16 @@
 //! Integration tests for `syncro-ipc` JSON-line request/response serialization.
 
+use syncro_config::AppConfig;
 use syncro_ipc::{IpcRequest, IpcResponse, decode_line, encode_line};
 
 #[test]
 fn ipc_request_round_trip_preserves_variants() {
     let requests = vec![
         IpcRequest::GetStatus,
+        IpcRequest::GetConfig,
+        IpcRequest::SaveConfig {
+            config: Box::new(AppConfig::default()),
+        },
         IpcRequest::ListPeers,
         IpcRequest::TrustPeer {
             peer_id: "laptop-b".to_owned(),
@@ -40,5 +45,16 @@ fn ipc_response_round_trip_preserves_status_payload() {
 
     let encoded = encode_line(&resp).expect("encoding response should succeed");
     let decoded: IpcResponse = decode_line(&encoded).expect("decoding response should succeed");
+    assert_eq!(decoded, resp);
+}
+
+#[test]
+fn ipc_config_response_round_trip_preserves_document() {
+    let resp = IpcResponse::Config {
+        config: Box::new(AppConfig::default()),
+    };
+
+    let encoded = encode_line(&resp).expect("encoding config response should succeed");
+    let decoded: IpcResponse = decode_line(&encoded).expect("decoding config response should succeed");
     assert_eq!(decoded, resp);
 }
