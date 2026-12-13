@@ -151,6 +151,7 @@ impl Render for SyncroApp {
                     socket_path: self.socket_path.display().to_string(),
                     connected_peer: self.connected_peer.as_deref(),
                     layout_peer,
+                    local_role: self.config.role,
                     control_state: &control_state,
                     daemon_online,
                     discoverable: self.discoverable,
@@ -166,6 +167,9 @@ impl Render for SyncroApp {
                     },
                     on_change_position: |app, peer_name, position, window, cx| {
                         app.set_peer_position(peer_name, position, window, cx);
+                    },
+                    on_change_role: |app, role, window, cx| {
+                        app.set_node_role(role, window, cx);
                     },
                     on_copy_fingerprint: |app, fingerprint, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(fingerprint));

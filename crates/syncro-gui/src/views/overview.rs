@@ -4,7 +4,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div};
-use syncro_config::PeerPosition;
+use syncro_config::{NodeRole, PeerPosition};
 use syncro_ipc::NearbyPeerInfo;
 
 use crate::components::{card_container, render_radar, render_screen_layout};
@@ -16,6 +16,7 @@ pub struct OverviewProps<'a> {
     pub socket_path: String,
     pub connected_peer: Option<&'a str>,
     pub layout_peer: Option<(&'a str, PeerPosition)>,
+    pub local_role: NodeRole,
     pub control_state: &'a str,
     pub daemon_online: bool,
     pub discoverable: bool,
@@ -28,6 +29,7 @@ pub struct OverviewCallbacks<T: 'static> {
     pub on_toggle_discoverable: fn(&mut T, bool, &mut Window, &mut Context<T>),
     pub on_pair_nearby: fn(&mut T, NearbyPeerInfo, &mut Window, &mut Context<T>),
     pub on_change_position: fn(&mut T, String, PeerPosition, &mut Window, &mut Context<T>),
+    pub on_change_role: fn(&mut T, NodeRole, &mut Window, &mut Context<T>),
     pub on_copy_fingerprint: fn(&mut T, String, &mut Context<T>),
     pub on_switch_control: fn(&mut T, &mut Window, &mut Context<T>),
     pub on_manage_peers: fn(&mut T, &mut Context<T>),
@@ -58,9 +60,11 @@ pub fn render_overview<T: 'static>(
             props.node_name,
             peer_name,
             position,
+            props.local_role,
             props.control_state,
             cx,
             callbacks.on_change_position,
+            callbacks.on_change_role,
         )
         .into_any_element()
     } else {

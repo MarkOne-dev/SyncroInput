@@ -43,6 +43,8 @@ pub enum MessageType {
     ClipboardOffer = 0x20,
     /// Raw clipboard payload data.
     ClipboardData = 0x21,
+    /// Synchronized screen layout and primary/secondary role metadata.
+    LayoutSync = 0x22,
     /// Graceful session termination notification.
     Disconnect = 0x7F,
 }
@@ -62,6 +64,7 @@ impl TryFrom<u8> for MessageType {
             0x10 => Ok(Self::InputEvent),
             0x20 => Ok(Self::ClipboardOffer),
             0x21 => Ok(Self::ClipboardData),
+            0x22 => Ok(Self::LayoutSync),
             0x7F => Ok(Self::Disconnect),
             found => Err(ProtocolError::UnknownMessageType { found }),
         }

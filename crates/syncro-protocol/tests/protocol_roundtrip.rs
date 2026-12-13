@@ -195,6 +195,10 @@ fn message_frame_round_trip_covers_all_variants() {
             mime_type: "text/plain;charset=utf-8".to_owned(),
             data: b"hello world!".to_vec(),
         },
+        Message::LayoutSync {
+            peer_position: 1,
+            sender_role: 1,
+        },
         Message::Disconnect {
             reason: "shutting down".to_owned(),
         },

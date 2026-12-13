@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use syncro_config::PeerPosition;
+use syncro_config::{NodeRole, PeerPosition, save_to_file};
 use syncro_core::{
     Action, ClipboardBackend, ClipboardPayload, ControlState, EdgeDetector, SessionStateMachine,
     StateEvent,
@@ -30,6 +30,7 @@ pub async fn run_session(
     local_input_rx: &mut mpsc::Receiver<LocalInputEvent>,
     cmd_rx: &mut mpsc::Receiver<SessionCommand>,
     grab_tx: &watch::Sender<bool>,
+    config_changed_rx: &mut watch::Receiver<u64>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) {
     let (heartbeat_interval, heartbeat_timeout, switch_cooldown) = {
@@ -42,31 +43,32 @@ pub async fn run_session(
     };
 
     let peer_name = session.peer.node_name.clone();
-    let (edge_switch_enabled, peer_position, clipboard_enabled, clipboard_max_bytes) = {
+    let (
+        mut edge_switch_enabled,
+        mut peer_position,
+        mut local_role,
+        mut clipboard_enabled,
+        mut clipboard_max_bytes,
+    ) = {
         let mut guard = state.lock().await;
         guard.connected_peer = Some(peer_name.clone());
         guard.control_state = ControlState::Idle;
-        let position = guard
-            .config
-            .peers
-            .iter()
-            .find(|p| p.name == peer_name)
-            .map(|p| p.position)
-            .unwrap_or(PeerPosition::Right);
+        let position = find_peer_position(&guard.config, &peer_name);
         (
             guard.config.input.edge_switch_enabled,
             position,
+            guard.config.role,
             guard.config.clipboard.enabled,
             effective_max_bytes(guard.config.clipboard.max_bytes),
         )
     };
-    let send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
-    let return_edge = RelativeEdgeDetector::edge_for_position(peer_position.opposite());
+    let mut send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
+    let mut return_edge = RelativeEdgeDetector::edge_for_position(peer_position.opposite());
     let mut local_edge_detector = RelativeEdgeDetector::default_screen();
     let mut remote_edge_detector = RelativeEdgeDetector::default_screen();
 
     let clipboard_backend = SystemClipboardBackend::detect();
-    let clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
+    let mut clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
     let mut clipboard_tracker = ClipboardTracker::default();
     if clipboard_active {
         println!(
@@ -101,8 +103,42 @@ pub async fn run_session(
 
     println!("session active with peer '{peer_name}' (udp={})", udp.remote_addr());
 
+    // Push the Primary node's layout snapshot immediately so both displays mirror.
+    if local_role == NodeRole::Primary {
+        let _ = session
+            .tcp
+            .send(&Message::LayoutSync {
+                peer_position: peer_position.to_wire_byte(),
+                sender_role: local_role.to_wire_byte(),
+            })
+            .await;
+    }
+
     loop {
         tokio::select! {
+            changed = config_changed_rx.changed() => {
+                if changed.is_ok() {
+                    let guard = state.lock().await;
+                    edge_switch_enabled = guard.config.input.edge_switch_enabled;
+                    peer_position = find_peer_position(&guard.config, &peer_name);
+                    local_role = guard.config.role;
+                    clipboard_enabled = guard.config.clipboard.enabled;
+                    clipboard_max_bytes = effective_max_bytes(guard.config.clipboard.max_bytes);
+                    drop(guard);
+
+                    send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
+                    return_edge = RelativeEdgeDetector::edge_for_position(peer_position.opposite());
+                    clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
+
+                    let _ = session
+                        .tcp
+                        .send(&Message::LayoutSync {
+                            peer_position: peer_position.to_wire_byte(),
+                            sender_role: local_role.to_wire_byte(),
+                        })
+                        .await;
+                }
+            }
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     let _ = session.tcp.send(&Message::Disconnect {
@@ -177,6 +213,7 @@ pub async fn run_session(
                             }
                         } else if sm.state() == ControlState::Idle
                             && edge_switch_enabled
+                            && local_role != NodeRole::Secondary
                             && let InputEvent::MouseMotion { dx, dy } = event
                         {
                             local_edge_detector.apply_motion(dx, dy);
@@ -259,6 +296,45 @@ pub async fn run_session(
                             }
                         }
                     }
+                    Message::LayoutSync {
+                        peer_position: remote_pos_byte,
+                        sender_role: remote_role_byte,
+                    } => {
+                        if let Some(remote_pos) = PeerPosition::from_wire_byte(remote_pos_byte) {
+                            let mirrored_pos = remote_pos.opposite();
+                            peer_position = mirrored_pos;
+                            send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
+                            return_edge =
+                                RelativeEdgeDetector::edge_for_position(peer_position.opposite());
+
+                            let mirrored_role = NodeRole::from_wire_byte(remote_role_byte)
+                                .map(NodeRole::opposite)
+                                .unwrap_or(local_role);
+                            if mirrored_role != NodeRole::Auto || remote_role_byte == NodeRole::Auto.to_wire_byte() {
+                                local_role = mirrored_role;
+                            }
+
+                            let mut guard = state.lock().await;
+                            guard.config.role = local_role;
+                            let target_idx = guard
+                                .config
+                                .peers
+                                .iter()
+                                .position(|p| p.name == peer_name)
+                                .or_else(|| (guard.config.peers.len() == 1).then_some(0));
+                            if let Some(idx) = target_idx {
+                                guard.config.peers[idx].position = mirrored_pos;
+                            }
+                            if let Err(err) = save_to_file(&guard.config_path, &guard.config) {
+                                eprintln!("failed to persist synced layout: {err}");
+                            }
+                            println!(
+                                "layout synced from '{peer_name}': peer_position={}, local_role={}",
+                                mirrored_pos.label(),
+                                local_role.label()
+                            );
+                        }
+                    }
                     Message::Disconnect { reason } => {
                         println!("peer '{peer_name}' disconnected: {reason}");
                         break;
@@ -302,6 +378,16 @@ pub async fn run_session(
     guard.connected_peer = None;
     guard.control_state = ControlState::Idle;
     println!("session closed with peer '{peer_name}'");
+}
+
+fn find_peer_position(config: &syncro_config::AppConfig, peer_name: &str) -> PeerPosition {
+    config
+        .peers
+        .iter()
+        .find(|p| p.name == peer_name)
+        .or_else(|| (config.peers.len() == 1).then(|| &config.peers[0]))
+        .map(|p| p.position)
+        .unwrap_or(PeerPosition::Right)
 }
 
 async fn execute_actions(

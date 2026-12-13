@@ -12,5 +12,6 @@ pub use io::{
 pub use model::{
     AppConfig, ClipboardConfig, DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS,
     DEFAULT_MAX_CLIPBOARD_BYTES, DEFAULT_PANIC_HOTKEY, DEFAULT_SWITCH_HOTKEY, DEFAULT_TCP_PORT,
-    DEFAULT_UDP_PORT, InputConfig, NetworkConfig, PeerConfig, PeerPosition, SecurityConfig,
+    DEFAULT_UDP_PORT, InputConfig, NetworkConfig, NodeRole, PeerConfig, PeerPosition,
+    SecurityConfig,
 };
