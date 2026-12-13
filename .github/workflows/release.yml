@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libssl-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run backend tests
+        run: cargo test --workspace --exclude syncro-gui
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p syncro-daemon -p syncro-gui
+
+      - name: Package release archive
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ARCHIVE_DIR="syncroinput-${TAG}-x86_64-linux"
+          mkdir -p "${ARCHIVE_DIR}/target/release"
+          cp target/release/syncrod "${ARCHIVE_DIR}/target/release/"
+          cp target/release/syncro-gui "${ARCHIVE_DIR}/target/release/"
+          cp -r packaging "${ARCHIVE_DIR}/"
+          cp README.md LICENSE-MIT LICENSE-APACHE "${ARCHIVE_DIR}/"
+          tar -czf "${ARCHIVE_DIR}.tar.gz" "${ARCHIVE_DIR}"
+          sha256sum "${ARCHIVE_DIR}.tar.gz" > "${ARCHIVE_DIR}.tar.gz.sha256"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            syncroinput-*-x86_64-linux.tar.gz
+            syncroinput-*-x86_64-linux.tar.gz.sha256
