@@ -1,0 +1,71 @@
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use syncro_config::AppConfig;
+use syncro_ipc::{IpcRequest, IpcResponse, decode_line, encode_line};
+
+const IPC_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Sends a single JSON-line IPC request to `syncrod` and returns the decoded response.
+pub fn send_request(socket_path: &Path, request: &IpcRequest) -> Result<IpcResponse, String> {
+    let mut stream = UnixStream::connect(socket_path).map_err(|err| {
+        format!(
+            "Could not connect to syncrod at '{}': {err}",
+            socket_path.display()
+        )
+    })?;
+    let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
+
+    let payload = encode_line(request).map_err(|err| err.to_string())?;
+    stream
+        .write_all(payload.as_bytes())
+        .map_err(|err| format!("Failed sending IPC request: {err}"))?;
+    stream
+        .flush()
+        .map_err(|err| format!("Failed flushing IPC request: {err}"))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let bytes = reader
+        .read_line(&mut line)
+        .map_err(|err| format!("Failed reading IPC response: {err}"))?;
+    if bytes == 0 {
+        return Err("Daemon closed IPC connection without responding".to_owned());
+    }
+
+    decode_line::<IpcResponse>(&line).map_err(|err| err.to_string())
+}
+
+/// Snapshot loaded from `syncrod` in a single refresh cycle.
+#[derive(Debug, Clone)]
+pub struct DaemonSnapshot {
+    /// Current daemon status response.
+    pub status: IpcResponse,
+    /// Active configuration document.
+    pub config: AppConfig,
+    /// Trusted peer entries from `known_peers`.
+    pub trusted_peers: Vec<String>,
+}
+
+/// Fetches status, configuration, and trusted peers from `syncrod`.
+pub fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot, String> {
+    let status = send_request(socket_path, &IpcRequest::GetStatus)?;
+    let config = match send_request(socket_path, &IpcRequest::GetConfig)? {
+        IpcResponse::Config { config } => *config,
+        IpcResponse::Error { message } => return Err(message),
+        other => return Err(format!("Unexpected config response: {other:?}")),
+    };
+    let trusted_peers = match send_request(socket_path, &IpcRequest::ListPeers)? {
+        IpcResponse::Peers { entries } => entries,
+        IpcResponse::Error { message } => return Err(message),
+        other => return Err(format!("Unexpected peers response: {other:?}")),
+    };
+    Ok(DaemonSnapshot {
+        status,
+        config,
+        trusted_peers,
+    })
+}
