@@ -168,6 +168,8 @@ pub struct InputConfig {
     pub panic_hotkey: String,
     /// Cooldown in milliseconds after switching control to prevent bounce loops.
     pub switch_cooldown_ms: u64,
+    /// Enables automatic control handoff when the pointer touches a configured screen edge.
+    pub edge_switch_enabled: bool,
 }
 
 impl Default for InputConfig {
@@ -176,6 +178,7 @@ impl Default for InputConfig {
             switch_hotkey: DEFAULT_SWITCH_HOTKEY.to_owned(),
             panic_hotkey: DEFAULT_PANIC_HOTKEY.to_owned(),
             switch_cooldown_ms: 250,
+            edge_switch_enabled: true,
         }
     }
 }
@@ -213,6 +216,46 @@ impl Default for ClipboardConfig {
     }
 }
 
+/// Physical placement of a remote peer's screen relative to this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerPosition {
+    /// Remote screen is to the left of this machine.
+    Left,
+    /// Remote screen is to the right of this machine.
+    #[default]
+    Right,
+    /// Remote screen is above this machine.
+    Top,
+    /// Remote screen is below this machine.
+    Bottom,
+}
+
+impl PeerPosition {
+    /// All selectable screen placement positions.
+    pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    /// Human-readable label for UI display.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+        }
+    }
+
+    /// Returns the opposite edge (used to return control back to the sender).
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+}
+
 /// Static peer entry configured by the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerConfig {
@@ -223,6 +266,9 @@ pub struct PeerConfig {
     /// TCP control port of the remote peer.
     #[serde(default = "default_tcp_port")]
     pub tcp_port: u16,
+    /// Physical position of this peer's screen relative to the local screen.
+    #[serde(default)]
+    pub position: PeerPosition,
 }
 
 fn default_tcp_port() -> u16 {

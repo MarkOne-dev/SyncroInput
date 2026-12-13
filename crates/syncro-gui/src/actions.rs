@@ -250,6 +250,7 @@ impl SyncroApp {
                 name: peer.node_name.clone(),
                 address: peer.address,
                 tcp_port: peer.tcp_port,
+                position: syncro_config::PeerPosition::Right,
             });
         }
         self.send_action(

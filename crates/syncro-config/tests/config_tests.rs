@@ -4,7 +4,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 use syncro_config::{
     AppConfig, ConfigError, DEFAULT_PANIC_HOTKEY, DEFAULT_SWITCH_HOTKEY, DEFAULT_TCP_PORT,
-    DEFAULT_UDP_PORT, PeerConfig, load_from_file, load_from_str, save_to_file,
+    DEFAULT_UDP_PORT, PeerConfig, PeerPosition, load_from_file, load_from_str, save_to_file,
 };
 
 fn unique_temp_path(label: &str) -> std::path::PathBuf {
@@ -71,6 +71,7 @@ fn validate_should_reject_empty_peer_address() {
         name: "laptop".to_owned(),
         address: "   ".to_owned(),
         tcp_port: DEFAULT_TCP_PORT,
+        position: PeerPosition::Right,
     });
 
     let err = config.validate().expect_err("empty peer address must fail");
@@ -88,11 +89,14 @@ fn save_and_load_round_trip_persists_config() {
         name: "laptop-dev".to_owned(),
         address: "192.168.0.22".to_owned(),
         tcp_port: 25000,
+        position: PeerPosition::Left,
     });
 
     save_to_file(&path, &config).expect("saving config should succeed");
     let loaded = load_from_file(&path).expect("loading config should succeed");
     assert_eq!(loaded, config);
+    assert_eq!(loaded.peers[0].position, PeerPosition::Left);
+    assert_eq!(PeerPosition::Left.opposite(), PeerPosition::Right);
 
     if let Some(parent) = path.parent() {
         let _ = fs::remove_dir_all(parent);
