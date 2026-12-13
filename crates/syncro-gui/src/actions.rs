@@ -250,6 +250,7 @@ impl SyncroApp {
                 name: peer.node_name.clone(),
                 address: peer.address,
                 tcp_port: peer.tcp_port,
+                position: syncro_config::PeerPosition::Right,
             });
         }
         self.send_action(
@@ -265,6 +266,27 @@ impl SyncroApp {
     pub fn set_discoverable(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.discoverable = enabled;
         self.send_action(IpcRequest::SetDiscoverable { enabled }, window, cx);
+    }
+
+    /// Updates a configured peer's physical screen placement and persists it immediately.
+    pub fn set_peer_position(
+        &mut self,
+        peer_name: String,
+        position: syncro_config::PeerPosition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut updated = self.config.clone();
+        if let Some(peer) = updated.peers.iter_mut().find(|p| p.name == peer_name) {
+            peer.position = position;
+        }
+        self.send_action(
+            IpcRequest::SaveConfig {
+                config: Box::new(updated),
+            },
+            window,
+            cx,
+        );
     }
 
     /// Ensures default config exists cleanly on startup before async fetch completes.

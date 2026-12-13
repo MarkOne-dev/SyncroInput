@@ -16,6 +16,7 @@ pub struct InputSettingsState {
     pub switch_hotkey: Entity<InputState>,
     pub panic_hotkey: Entity<InputState>,
     pub cooldown_ms: Entity<InputState>,
+    pub edge_switch_enabled: bool,
     pub clipboard_enabled: bool,
     pub clipboard_max_bytes: Entity<InputState>,
 }
@@ -37,6 +38,7 @@ impl InputSettingsState {
                 "250",
                 &config.input.switch_cooldown_ms.to_string(),
             ),
+            edge_switch_enabled: config.input.edge_switch_enabled,
             clipboard_enabled: config.clipboard.enabled,
             clipboard_max_bytes: new_input(
                 window,
@@ -54,6 +56,7 @@ impl InputSettingsState {
         window: &mut Window,
         cx: &mut Context<T>,
     ) {
+        self.edge_switch_enabled = config.input.edge_switch_enabled;
         self.clipboard_enabled = config.clipboard.enabled;
         set_input(&self.switch_hotkey, &config.input.switch_hotkey, window, cx);
         set_input(&self.panic_hotkey, &config.input.panic_hotkey, window, cx);
@@ -82,6 +85,7 @@ impl InputSettingsState {
             .trim()
             .parse::<u64>()
             .map_err(|_| "Switch cooldown must be a non-negative integer (ms).".to_owned())?;
+        target.input.edge_switch_enabled = self.edge_switch_enabled;
         target.clipboard.enabled = self.clipboard_enabled;
         target.clipboard.max_bytes = self
             .clipboard_max_bytes
@@ -104,6 +108,7 @@ pub fn render_input_settings<T: 'static>(
     daemon_online: bool,
     state: &InputSettingsState,
     cx: &mut Context<T>,
+    on_toggle_edge_switch: impl Fn(&mut T, bool, &mut Context<T>) + 'static,
     on_toggle_clipboard: impl Fn(&mut T, bool, &mut Context<T>) + 'static,
     on_save: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
     on_reset_defaults: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
@@ -124,6 +129,16 @@ pub fn render_input_settings<T: 'static>(
                 Field::new()
                     .label("Switch Cooldown (ms)")
                     .child(Input::new(&state.cooldown_ms)),
+            )
+            .child(
+                Field::new().label_indent(false).child(
+                    Switch::new("edge-switch-enabled")
+                        .label("Switch control at screen edge")
+                        .checked(state.edge_switch_enabled)
+                        .on_change(cx.listener(move |this, checked, _, cx| {
+                            on_toggle_edge_switch(this, *checked, cx);
+                        })),
+                ),
             )
             .child(
                 Field::new().label_indent(false).child(

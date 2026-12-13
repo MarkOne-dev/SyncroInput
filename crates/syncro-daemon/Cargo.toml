@@ -9,6 +9,7 @@ name = "syncrod"
 path = "src/main.rs"
 
 [dependencies]
+ksni.workspace = true
 syncro-config = { path = "../syncro-config" }
 syncro-core = { path = "../syncro-core" }
 syncro-crypto = { path = "../syncro-crypto" }

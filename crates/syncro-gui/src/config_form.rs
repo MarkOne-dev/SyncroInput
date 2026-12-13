@@ -1,6 +1,6 @@
 use gpui_kit::component::input::InputState;
 use gpui_kit::{AppContext as _, Context, Entity, Window};
-use syncro_config::PeerConfig;
+use syncro_config::{PeerConfig, PeerPosition};
 
 /// Creates a stateful text input owned by the caller view context.
 pub fn new_input<T: 'static>(
@@ -49,5 +49,6 @@ pub fn build_peer(name: &str, address: &str, port: &str) -> Result<PeerConfig, S
         name,
         address,
         tcp_port,
+        position: PeerPosition::Right,
     })
 }

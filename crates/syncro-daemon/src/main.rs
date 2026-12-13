@@ -4,10 +4,13 @@
 //! capture/injection, encrypted hybrid networking (`TCP_NODELAY` + AEAD UDP),
 //! and local Unix Domain Socket IPC for `syncro-gui`.
 
+mod clipboard;
+mod edge;
 mod input_loop;
 mod ipc_server;
 mod radar;
 mod session;
+mod tray;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,6 +110,7 @@ async fn run() -> Result<(), String> {
     let (config_changed_tx, mut config_changed_rx) = watch::channel(0u64);
     let (local_input_tx, mut local_input_rx) = mpsc::channel::<LocalInputEvent>(256);
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<SessionCommand>(32);
+    let tray_cmd_tx = cmd_tx.clone();
 
     spawn_input_capture(
         config.input.switch_hotkey.clone(),
@@ -137,6 +141,13 @@ async fn run() -> Result<(), String> {
     let radar_shutdown_rx = shutdown_rx.clone();
     let radar_task = tokio::spawn(async move {
         radar::run_radar(radar_state, local_fp_prefix, radar_shutdown_rx).await;
+    });
+
+    let tray_state = Arc::clone(&state);
+    let tray_shutdown_tx = shutdown_tx.clone();
+    let tray_shutdown_rx = shutdown_rx.clone();
+    let tray_task = tokio::spawn(async move {
+        tray::run_tray(tray_state, tray_cmd_tx, tray_shutdown_tx, tray_shutdown_rx).await;
     });
 
     // Dedicated IPC acceptor task so the UI remains responsive even during active sessions.
@@ -260,6 +271,7 @@ async fn run() -> Result<(), String> {
 
     let _ = grab_tx.send(false);
     let _ = shutdown_tx.send(true);
+    let _ = tray_task.await;
     let _ = radar_task.await;
     let _ = ipc_task.await;
     let _ = fs::remove_file(&args.socket_path);

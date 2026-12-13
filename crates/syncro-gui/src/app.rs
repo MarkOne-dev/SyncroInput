@@ -10,7 +10,7 @@ use syncro_config::AppConfig;
 use syncro_ipc::{IpcRequest, NearbyPeerInfo, PendingPairingInfo, default_socket_path};
 
 use crate::components::{
-    render_feedback_banner, render_header, render_pairing_prompt, render_sidebar,
+    HeaderProps, render_feedback_banner, render_header, render_pairing_prompt, render_sidebar,
 };
 use crate::types::{Feedback, NavSection};
 use crate::views::{
@@ -129,11 +129,29 @@ impl Render for SyncroApp {
 
         let body = match section {
             NavSection::Overview => {
+                let layout_peer = self
+                    .connected_peer
+                    .as_deref()
+                    .and_then(|name| {
+                        self.config
+                            .peers
+                            .iter()
+                            .find(|p| p.name == name)
+                            .map(|p| (p.name.as_str(), p.position))
+                    })
+                    .or_else(|| {
+                        self.config
+                            .peers
+                            .first()
+                            .map(|p| (p.name.as_str(), p.position))
+                    });
                 let props = OverviewProps {
                     node_name: &self.status_node_name,
                     fingerprint: &self.identity_fingerprint,
                     socket_path: self.socket_path.display().to_string(),
                     connected_peer: self.connected_peer.as_deref(),
+                    layout_peer,
+                    control_state: &control_state,
                     daemon_online,
                     discoverable: self.discoverable,
                     scan_phase: self.radar_phase,
@@ -145,6 +163,9 @@ impl Render for SyncroApp {
                     },
                     on_pair_nearby: |app, peer, window, cx| {
                         app.pair_nearby_peer(peer, window, cx);
+                    },
+                    on_change_position: |app, peer_name, position, window, cx| {
+                        app.set_peer_position(peer_name, position, window, cx);
                     },
                     on_copy_fingerprint: |app, fingerprint, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(fingerprint));
@@ -199,6 +220,10 @@ impl Render for SyncroApp {
                 &self.input_form,
                 cx,
                 |app, checked, cx| {
+                    app.input_form.edge_switch_enabled = checked;
+                    cx.notify();
+                },
+                |app, checked, cx| {
                     app.input_form.clipboard_enabled = checked;
                     cx.notify();
                 },
@@ -247,10 +272,13 @@ impl Render for SyncroApp {
                     .flex_1()
                     .h_full()
                     .child(render_header(
-                        section,
-                        daemon_online,
-                        &control_state,
-                        loading,
+                        HeaderProps {
+                            section,
+                            daemon_online,
+                            control_state: &control_state,
+                            connected_peer: self.connected_peer.as_deref(),
+                            loading,
+                        },
                         cx,
                         |app, window, cx| {
                             app.feedback = None;
