@@ -137,18 +137,30 @@ impl NearbyPeerRegistry {
     }
 }
 
-/// Opens a UDP socket bound to [`DISCOVERY_PORT`] and joins the LAN multicast group.
+/// Opens a UDP socket bound to [`DISCOVERY_PORT`] with both multicast and broadcast enabled.
 pub async fn bind_discovery_socket() -> std::io::Result<UdpSocket> {
     let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT)).await?;
-    socket.join_multicast_v4(DISCOVERY_MULTICAST_ADDR, Ipv4Addr::UNSPECIFIED)?;
-    socket.set_multicast_loop_v4(true)?;
+    let _ = socket.set_broadcast(true);
+    let _ = socket.join_multicast_v4(DISCOVERY_MULTICAST_ADDR, Ipv4Addr::UNSPECIFIED);
+    let _ = socket.set_multicast_loop_v4(true);
     Ok(socket)
 }
 
-/// Broadcasts a single [`DiscoveryBeacon`] to the LAN multicast group.
+/// Broadcasts a single [`DiscoveryBeacon`] via both multicast and limited IPv4 broadcast.
+///
+/// Sending to both destinations keeps radar discovery working even on Wi-Fi routers
+/// that filter multicast traffic.
 pub async fn send_beacon(socket: &UdpSocket, beacon: &DiscoveryBeacon) -> std::io::Result<()> {
-    let target = SocketAddr::V4(SocketAddrV4::new(DISCOVERY_MULTICAST_ADDR, DISCOVERY_PORT));
     let bytes = beacon.encode();
-    socket.send_to(&bytes, target).await?;
-    Ok(())
+    let multicast_target =
+        SocketAddr::V4(SocketAddrV4::new(DISCOVERY_MULTICAST_ADDR, DISCOVERY_PORT));
+    let broadcast_target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT));
+
+    let mcast_res = socket.send_to(&bytes, multicast_target).await;
+    let bcast_res = socket.send_to(&bytes, broadcast_target).await;
+    if mcast_res.is_ok() || bcast_res.is_ok() {
+        Ok(())
+    } else {
+        mcast_res.map(|_| ())
+    }
 }
