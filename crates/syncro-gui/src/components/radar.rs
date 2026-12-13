@@ -16,8 +16,8 @@ use crate::components::card_container;
 const RADAR_SIZE: f32 = 300.0;
 const RADAR_CENTER: f32 = RADAR_SIZE / 2.0;
 
-/// Renders a visual concentric-ring LAN radar with an animated sonar pulse
-/// and orbiting sweep marker while discovery is active.
+/// Renders a visual concentric-ring LAN radar with animated sonar pulse rings
+/// while discovery is active.
 pub fn render_radar<T: 'static>(
     local_node_name: &str,
     nearby_peers: &[NearbyPeerInfo],
@@ -72,23 +72,9 @@ pub fn render_radar<T: 'static>(
         let phase_a = scan_phase.rem_euclid(1.0);
         let phase_b = (scan_phase + 0.5).rem_euclid(1.0);
 
-        let sweep_angle = phase_a * TAU;
-        let sweep_x = RADAR_CENTER + 146.0 * sweep_angle.cos() - 5.0;
-        let sweep_y = RADAR_CENTER + 146.0 * sweep_angle.sin() - 5.0;
-
         vec![
             sonar_ring(phase_a, primary).into_any_element(),
             sonar_ring(phase_b, primary).into_any_element(),
-            // Orbiting sweep beacon along the outer ring.
-            div()
-                .absolute()
-                .left(px(sweep_x))
-                .top(px(sweep_y))
-                .w(px(10.0))
-                .h(px(10.0))
-                .rounded_full()
-                .bg(primary)
-                .into_any_element(),
         ]
     } else {
         Vec::new()
