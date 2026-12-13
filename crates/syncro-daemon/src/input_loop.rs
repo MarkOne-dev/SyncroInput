@@ -123,7 +123,7 @@ pub fn spawn_input_capture(
                                     }
                                 }
 
-                                if is_grabbed {
+                                if is_grabbed || matches!(ev, InputEvent::MouseMotion { .. }) {
                                     let _ = event_tx.try_send(LocalInputEvent::Hardware(ev));
                                 }
                             }
