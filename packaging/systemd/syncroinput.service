@@ -8,12 +8,12 @@ Type=simple
 ExecStart=/usr/local/bin/syncrod
 Restart=on-failure
 RestartSec=2
-SupplementaryGroups=input
+ConfigurationDirectory=syncroinput
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.config/syncroinput %t
+ReadWritePaths=-%h/.config/syncroinput %t
 
 [Install]
 WantedBy=default.target
