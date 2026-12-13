@@ -4,6 +4,7 @@ members = [
     "crates/syncro-protocol",
     "crates/syncro-config",
     "crates/syncro-crypto",
+    "crates/syncro-input",
 ]
 
 [workspace.package]
@@ -14,6 +15,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 chacha20poly1305 = "0.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+evdev = "0.13"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 thiserror = "2"
