@@ -1,7 +1,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use syncro_config::AppConfig;
 use syncro_ipc::{
@@ -9,14 +11,56 @@ use syncro_ipc::{
 };
 
 const IPC_TIMEOUT: Duration = Duration::from_secs(3);
+const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Attempts to start `syncrod` if the IPC socket is not currently accepting connections.
+///
+/// Tries `systemctl --user start syncroinput.service` first and falls back to spawning
+/// `syncrod` detached in the background so systems without systemd also work.
+pub fn ensure_daemon_running(socket_path: &Path) {
+    if UnixStream::connect(socket_path).is_ok() {
+        return;
+    }
+
+    let started_via_systemd = Command::new("systemctl")
+        .args(["--user", "start", "syncroinput.service"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+
+    if !started_via_systemd {
+        let _ = Command::new("syncrod")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+
+    let deadline = Instant::now() + DAEMON_START_TIMEOUT;
+    while Instant::now() < deadline {
+        if UnixStream::connect(socket_path).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
 
 /// Sends a single JSON-line IPC request to `syncrod` and returns the decoded response.
 pub fn send_request(socket_path: &Path, request: &IpcRequest) -> Result<IpcResponse, String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|err| {
-        format!(
-            "Could not connect to syncrod at '{}': {err}",
-            socket_path.display()
-        )
+        if err.kind() == std::io::ErrorKind::NotFound
+            || err.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            "SyncroInput daemon (syncrod) is not running. Click Refresh to try starting it again."
+                .to_owned()
+        } else {
+            format!(
+                "Could not connect to syncrod at '{}': {err}",
+                socket_path.display()
+            )
+        }
     })?;
     let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
