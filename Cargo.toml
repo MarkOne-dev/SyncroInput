@@ -6,6 +6,7 @@ members = [
     "crates/syncro-crypto",
     "crates/syncro-input",
     "crates/syncro-net",
+    "crates/syncro-core",
 ]
 
 [workspace.package]
