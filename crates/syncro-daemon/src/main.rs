@@ -27,6 +27,7 @@ struct DaemonArgs {
 
 struct DaemonState {
     config: AppConfig,
+    config_path: PathBuf,
     identity: IdentityKeypair,
     known_peers: KnownPeers,
     known_peers_path: PathBuf,
@@ -137,6 +138,7 @@ async fn run() -> Result<(), String> {
 
     let state = Arc::new(Mutex::new(DaemonState {
         config,
+        config_path: args.config_path.clone(),
         identity,
         known_peers,
         known_peers_path,
@@ -266,6 +268,29 @@ async fn process_ipc_request(
     let mut guard = state.lock().await;
     match request {
         IpcRequest::GetStatus => guard.status_response(),
+        IpcRequest::GetConfig => IpcResponse::Config {
+            config: Box::new(guard.config.clone()),
+        },
+        IpcRequest::SaveConfig { config } => {
+            if let Err(err) = config.validate() {
+                return IpcResponse::Error {
+                    message: err.to_string(),
+                };
+            }
+            if let Err(err) = save_to_file(&guard.config_path, &config) {
+                return IpcResponse::Error {
+                    message: format!("failed to save config: {err}"),
+                };
+            }
+            guard.state_machine = SessionStateMachine::new(
+                Duration::from_millis(config.input.switch_cooldown_ms),
+                Duration::from_millis(config.network.heartbeat_timeout_ms),
+            );
+            guard.config = *config;
+            IpcResponse::Ok {
+                message: "configuration saved".to_owned(),
+            }
+        }
         IpcRequest::ListPeers => {
             let entries = guard
                 .known_peers
