@@ -277,9 +277,32 @@ impl SyncroApp {
         cx: &mut Context<Self>,
     ) {
         let mut updated = self.config.clone();
-        if let Some(peer) = updated.peers.iter_mut().find(|p| p.name == peer_name) {
-            peer.position = position;
+        let target_idx = updated
+            .peers
+            .iter()
+            .position(|p| p.name == peer_name)
+            .or_else(|| (updated.peers.len() == 1).then_some(0));
+        if let Some(idx) = target_idx {
+            updated.peers[idx].position = position;
         }
+        self.send_action(
+            IpcRequest::SaveConfig {
+                config: Box::new(updated),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Updates this machine's Primary/Secondary/Auto role and syncs it to the connected peer.
+    pub fn set_node_role(
+        &mut self,
+        role: syncro_config::NodeRole,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut updated = self.config.clone();
+        updated.role = role;
         self.send_action(
             IpcRequest::SaveConfig {
                 config: Box::new(updated),

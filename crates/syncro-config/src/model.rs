@@ -29,6 +29,9 @@ pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub struct AppConfig {
     /// Human-readable label identifying this node to peers.
     pub node_name: String,
+    /// Control role for this machine (`auto`, `primary`, or `secondary`).
+    #[serde(default)]
+    pub role: NodeRole,
     /// Network transport and liveness settings.
     pub network: NetworkConfig,
     /// Input capture and hotkey settings.
@@ -46,6 +49,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             node_name: default_node_name(),
+            role: NodeRole::default(),
             network: NetworkConfig::default(),
             input: InputConfig::default(),
             security: SecurityConfig::default(),
@@ -252,6 +256,79 @@ impl PeerPosition {
             Self::Right => Self::Left,
             Self::Top => Self::Bottom,
             Self::Bottom => Self::Top,
+        }
+    }
+
+    /// Encodes this position as a compact protocol wire byte.
+    pub const fn to_wire_byte(self) -> u8 {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+            Self::Top => 2,
+            Self::Bottom => 3,
+        }
+    }
+
+    /// Decodes a position from a protocol wire byte, returning `None` if unknown.
+    pub const fn from_wire_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Left),
+            1 => Some(Self::Right),
+            2 => Some(Self::Top),
+            3 => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+}
+
+/// Control role of this node in a paired session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeRole {
+    /// Either peer may initiate control switching by edge or hotkey.
+    #[default]
+    Auto,
+    /// This machine owns the main keyboard and mouse and drives edge switching.
+    Primary,
+    /// This machine receives control and will not trigger edge switching on its own.
+    Secondary,
+}
+
+impl NodeRole {
+    /// Human-readable label for UI display.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Primary => "Primary",
+            Self::Secondary => "Secondary",
+        }
+    }
+
+    /// Returns the mirrored role for the connected peer.
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Auto => Self::Auto,
+            Self::Primary => Self::Secondary,
+            Self::Secondary => Self::Primary,
+        }
+    }
+
+    /// Encodes this role as a compact protocol wire byte.
+    pub const fn to_wire_byte(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Primary => 1,
+            Self::Secondary => 2,
+        }
+    }
+
+    /// Decodes a role from a protocol wire byte, returning `None` if unknown.
+    pub const fn from_wire_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Auto),
+            1 => Some(Self::Primary),
+            2 => Some(Self::Secondary),
+            _ => None,
         }
     }
 }

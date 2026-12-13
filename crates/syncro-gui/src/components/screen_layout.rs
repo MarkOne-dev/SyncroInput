@@ -4,20 +4,23 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::{Context, ElementId, IntoElement, ParentElement as _, Styled as _, Window, div, px};
-use syncro_config::PeerPosition;
+use syncro_config::{NodeRole, PeerPosition};
 
 use crate::components::card_container;
 
-/// Renders an interactive 2-screen layout card showing control direction and peer placement.
+/// Renders an interactive 2-screen layout card showing control direction, role, and peer placement.
+#[allow(clippy::too_many_arguments)]
 pub fn render_screen_layout<T: 'static>(
     local_name: &str,
     peer_name: &str,
     position: PeerPosition,
+    local_role: NodeRole,
     control_state: &str,
     cx: &mut Context<T>,
     on_change_position: impl Fn(&mut T, String, PeerPosition, &mut Window, &mut Context<T>)
         + 'static
         + Copy,
+    on_change_role: impl Fn(&mut T, NodeRole, &mut Window, &mut Context<T>) + 'static + Copy,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let border = theme.border;
@@ -43,8 +46,37 @@ pub fn render_screen_layout<T: 'static>(
         (PeerPosition::Top | PeerPosition::Bottom, _) => "·",
     };
 
-    let local_box = monitor_box(local_name, "This PC", local_active && control_state != "sending", border, primary, muted, fg, muted_fg);
-    let peer_box = monitor_box(peer_name, position.label(), peer_active, border, primary, muted, fg, muted_fg);
+    let local_subtitle = match local_role {
+        NodeRole::Primary => "Primary · This PC".to_owned(),
+        NodeRole::Secondary => "Secondary · This PC".to_owned(),
+        NodeRole::Auto => "This PC".to_owned(),
+    };
+    let peer_subtitle = match local_role.opposite() {
+        NodeRole::Primary => format!("Primary · {}", position.label()),
+        NodeRole::Secondary => format!("Secondary · {}", position.label()),
+        NodeRole::Auto => position.label().to_owned(),
+    };
+
+    let local_box = monitor_box(
+        local_name,
+        &local_subtitle,
+        local_active && control_state != "sending",
+        border,
+        primary,
+        muted,
+        fg,
+        muted_fg,
+    );
+    let peer_box = monitor_box(
+        peer_name,
+        &peer_subtitle,
+        peer_active,
+        border,
+        primary,
+        muted,
+        fg,
+        muted_fg,
+    );
 
     let arrow_el = div()
         .text_sm()
@@ -134,7 +166,37 @@ pub fn render_screen_layout<T: 'static>(
                 .items_center()
                 .gap_3()
                 .child(diagram)
-                .child(div().text_xs().text_color(muted_fg).child(status_caption)),
+                .child(div().text_xs().text_color(muted_fg).child(status_caption))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("role-primary")
+                                .outline()
+                                .xsmall()
+                                .selected(local_role == NodeRole::Primary)
+                                .label(if local_role == NodeRole::Primary {
+                                    "This PC is Primary"
+                                } else {
+                                    "Make this PC Primary"
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_change_role(this, NodeRole::Primary, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("role-auto")
+                                .ghost()
+                                .xsmall()
+                                .selected(local_role == NodeRole::Auto)
+                                .label("Auto")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_change_role(this, NodeRole::Auto, window, cx);
+                                })),
+                        ),
+                ),
         )
 }
 
