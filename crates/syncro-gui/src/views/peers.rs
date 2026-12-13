@@ -66,18 +66,27 @@ impl PeersFormState {
     }
 }
 
+/// Data and form state needed to render the Peers view.
+pub struct PeersViewProps<'a> {
+    pub daemon_online: bool,
+    pub configured_peers: &'a [PeerConfig],
+    pub trusted_peers: &'a [String],
+    pub form: &'a PeersFormState,
+}
+
 /// Renders the Peers view (configured remotes and SSH-style TOFU trust store).
 pub fn render_peers<T: 'static>(
-    daemon_online: bool,
-    configured_peers: &[PeerConfig],
-    trusted_peers: &[String],
-    form: &PeersFormState,
+    props: PeersViewProps<'_>,
     cx: &mut Context<T>,
     on_add_peer: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
     on_remove_peer: impl Fn(&mut T, String, &mut Window, &mut Context<T>) + 'static + Clone,
     on_trust_peer: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
     on_revoke_peer: impl Fn(&mut T, String, &mut Window, &mut Context<T>) + 'static + Clone,
 ) -> impl IntoElement {
+    let form = props.form;
+    let daemon_online = props.daemon_online;
+    let configured_peers = props.configured_peers;
+    let trusted_peers = props.trusted_peers;
     let theme = cx.theme();
     let border = theme.border;
     let fg = theme.foreground;
