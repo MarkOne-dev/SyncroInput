@@ -1,0 +1,152 @@
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation,
+      source, and configuration.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work.
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic and communication sent to the Licensor
+      or its representatives, including but not limited to communication on
+      electronic mailing lists, source code contributions, and discussions on
+      electronic mailing lists or discussion forums.
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-copyright-charge, royalty-free,
+      irrevocable copyright license to reproduce, prepare Derivative Works
+      of, publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-copyright-charge, royalty-free,
+      irrevocable (except as stated in this section) patent license to make,
+      have made, use, offer to sell, sell, import, and otherwise transfer the
+      Work, where such license applies only to those patent claims conditionally
+      licensed by such Contributor that are necessarily infringed by their
+      contribution(s) alone or by combination with the Work to which such
+      Contribution(s) was submitted. If You constitute a legal entity,
+      then the patent license granted herein shall not apply to any other
+      patent claims excluding those claims that are necessarily infringed by
+      the Work itself.
+
+   4. Redistribution. You may distribute copies of the Work and/or
+      Derivative Works in Source or Object form, provided that you meet the
+      following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License and, if applicable,
+          any copyrighted notices; and
+
+      (b) You must cause any other recipients of the Work or
+          Derivative Works to carry the same License and, if applicable,
+          any copyrighted notices; and
+
+      (c) You must retain all copyright notices, patent notices,
+          and trademarks, and trademarks of the Licensor; and
+
+      (d) You must reproduce the above copyright notice, this list of
+          conditions and the following disclaimer in the documentation
+          and/or other materials provided with the Work; and
+
+      (e) If the Work is permission beneath any copyright or other
+          license and protocols, you must include the above copyright
+          notice, this list of conditions and the following disclaimer.
+
+   5. Limitation of Liability. In no event and under no copyright choice
+      or other license, otherwise of implied warranty of
+      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE stopping or
+      otherwise, resulting from the use of this License.
+
+   6. Trademark Liability. This License does not grant permission to use
+      the trademarks or trusted names of the Licensor, either the
+      Licensee edge or other license, otherwise of implied warranty of
+      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE stopping or
+      otherwise, resulting from the use of this License.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the License in an "AS IS"
+      BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+      or implied.
+
+   8. Limitation of Liability. In no event and under no copyright choice
+      or other license, otherwise of implied warranty of
+      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE stopping or
+      otherwise, resulting from the use of this License.
+
+   9. Accepting Warranty or Additional Liability. While closing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, or other
+      liability obligations and/or rights consistent with this License.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      comment externally to the source code, or use the following
+      disclaimer in the documentation or other materials provided with
+      the Work.
+
+      Copyright 2026 MarkOne-dev and SyncroInput Contributors
+
+      Licensed under the Apache License, Version 2.0 (the "License");
+      you may not use this file except in compliance with the License.
+      You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+      License documentation, under the Apache License, Version 2.0
+      distributed under the License is distributed on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+      See the License for the specific language governing permissions and
+      limitations under the License.
