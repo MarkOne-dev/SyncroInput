@@ -60,6 +60,9 @@ pub(crate) async fn read_exact(stream: &mut TcpStream, buf: &mut [u8]) -> Result
 }
 
 /// Reliable `TCP_NODELAY` channel carrying AEAD-encrypted protocol frames.
+///
+/// [`EncryptedTcpChannel::recv`] is cancel-safe and may be used directly inside
+/// `tokio::select!` without losing partially read frame bytes.
 pub struct EncryptedTcpChannel {
     stream: TcpStream,
     peer_addr: SocketAddr,
@@ -68,6 +71,10 @@ pub struct EncryptedTcpChannel {
     recv_channel: ChannelTag,
     next_send_seq: u64,
     next_recv_seq: u64,
+    recv_len_buf: [u8; 4],
+    recv_len_pos: usize,
+    recv_body_buf: Vec<u8>,
+    recv_body_pos: usize,
 }
 
 impl EncryptedTcpChannel {
@@ -88,6 +95,10 @@ impl EncryptedTcpChannel {
             recv_channel,
             next_send_seq: 1,
             next_recv_seq: 1,
+            recv_len_buf: [0u8; 4],
+            recv_len_pos: 0,
+            recv_body_buf: Vec::new(),
+            recv_body_pos: 0,
         })
     }
 
@@ -118,21 +129,51 @@ impl EncryptedTcpChannel {
     }
 
     /// Receives, decrypts, and decodes the next [`Message`] from the TCP stream.
+    ///
+    /// This method is cancel-safe: partial reads are buffered on `self` so that
+    /// dropping the returned future inside `tokio::select!` never corrupts the
+    /// encrypted record framing.
     pub async fn recv(&mut self) -> Result<(FrameHeader, Message), NetError> {
-        let mut len_buf = [0u8; 4];
-        read_exact(&mut self.stream, &mut len_buf).await?;
-        let record_len = u32::from_be_bytes(len_buf) as usize;
-        if record_len > MAX_ENCRYPTED_RECORD_LEN {
-            return Err(NetError::Protocol(
-                syncro_protocol::ProtocolError::PayloadTooLarge {
-                    len: record_len,
-                    max: MAX_ENCRYPTED_RECORD_LEN,
-                },
-            ));
+        while self.recv_len_pos < 4 {
+            let n = self
+                .stream
+                .read(&mut self.recv_len_buf[self.recv_len_pos..])
+                .await?;
+            if n == 0 {
+                return Err(NetError::ConnectionClosed);
+            }
+            self.recv_len_pos += n;
         }
 
-        let mut ciphertext = vec![0u8; record_len];
-        read_exact(&mut self.stream, &mut ciphertext).await?;
+        if self.recv_body_buf.is_empty() {
+            let record_len = u32::from_be_bytes(self.recv_len_buf) as usize;
+            if record_len == 0 || record_len > MAX_ENCRYPTED_RECORD_LEN {
+                self.recv_len_pos = 0;
+                return Err(NetError::Protocol(
+                    syncro_protocol::ProtocolError::PayloadTooLarge {
+                        len: record_len,
+                        max: MAX_ENCRYPTED_RECORD_LEN,
+                    },
+                ));
+            }
+            self.recv_body_buf = vec![0u8; record_len];
+            self.recv_body_pos = 0;
+        }
+
+        while self.recv_body_pos < self.recv_body_buf.len() {
+            let n = self
+                .stream
+                .read(&mut self.recv_body_buf[self.recv_body_pos..])
+                .await?;
+            if n == 0 {
+                return Err(NetError::ConnectionClosed);
+            }
+            self.recv_body_pos += n;
+        }
+
+        let ciphertext = std::mem::take(&mut self.recv_body_buf);
+        self.recv_len_pos = 0;
+        self.recv_body_pos = 0;
 
         let seq = self.next_recv_seq;
         let plaintext = self.cipher.decrypt(self.recv_channel, seq, &ciphertext)?;
