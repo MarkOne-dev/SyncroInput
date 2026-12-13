@@ -1,13 +1,16 @@
-use gpui_kit::base::{Disableable as _, StyledExt as _};
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme, Sizable as _,
     button::{Button, ButtonVariants as _},
 };
-use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
 use crate::types::NavSection;
 
-/// Renders the top header bar with current section metadata, daemon status, and quick actions.
+/// Renders the top header bar with section info, status indicator, and contextual actions.
+///
+/// The destructive `Release Control` button is only shown while control is actively
+/// being sent or received, keeping the header calm during idle state.
 pub fn render_header<T: 'static>(
     section: NavSection,
     daemon_online: bool,
@@ -21,15 +24,30 @@ pub fn render_header<T: 'static>(
     let border = theme.border;
     let fg = theme.foreground;
     let muted_fg = theme.muted_foreground;
+    let is_active_session = daemon_online && control_state != "idle";
+
     let status_label = if daemon_online {
-        format!("Daemon Online · {control_state}")
+        format!("Online · {control_state}")
     } else {
-        "Daemon Offline".to_owned()
+        "Offline".to_owned()
     };
-    let status_color = if daemon_online {
+    let dot_color = if daemon_online {
         theme.primary
     } else {
         theme.danger
+    };
+
+    let release_btn = if is_active_session {
+        Button::new("header-release")
+            .danger()
+            .small()
+            .label("Release Control")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_release(this, window, cx);
+            }))
+            .into_any_element()
+    } else {
+        div().into_any_element()
     };
 
     div()
@@ -72,8 +90,12 @@ pub fn render_header<T: 'static>(
                         .rounded_md()
                         .border_1()
                         .border_color(border)
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
                         .text_xs()
-                        .text_color(status_color)
+                        .text_color(fg)
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
                         .child(status_label),
                 )
                 .child(
@@ -86,15 +108,6 @@ pub fn render_header<T: 'static>(
                             on_refresh(this, window, cx);
                         })),
                 )
-                .child(
-                    Button::new("header-release")
-                        .danger()
-                        .small()
-                        .label("Release Control")
-                        .disabled(!daemon_online)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            on_release(this, window, cx);
-                        })),
-                ),
+                .child(release_btn),
         )
 }

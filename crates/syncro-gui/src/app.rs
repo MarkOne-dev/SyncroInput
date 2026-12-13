@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
 use gpui_kit::{
     ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use syncro_config::AppConfig;
 use syncro_ipc::{IpcRequest, NearbyPeerInfo, default_socket_path};
@@ -70,7 +70,25 @@ impl SyncroApp {
 
         app.refresh(window, cx);
         app.start_radar_animation(window, cx);
+        app.start_auto_refresh(window, cx);
         app
+    }
+
+    fn start_auto_refresh(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(3))
+                    .await;
+                let keep_running = this.update_in(cx, |app, window, cx| {
+                    app.refresh_live(window, cx);
+                });
+                if keep_running.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn start_radar_animation(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -201,10 +219,22 @@ impl Render for SyncroApp {
             .size_full()
             .bg(bg)
             .text_color(fg)
-            .child(render_sidebar(section, cx, |app, next, cx| {
-                app.section = next;
-                cx.notify();
-            }))
+            .child(render_sidebar(
+                section,
+                cx,
+                |app, next, cx| {
+                    app.section = next;
+                    cx.notify();
+                },
+                |_, window, cx| {
+                    let next_mode = if cx.theme().mode == ThemeMode::Dark {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    };
+                    Theme::change(next_mode, Some(window), cx);
+                },
+            ))
             .child(
                 div()
                     .flex()
@@ -235,7 +265,7 @@ impl Render for SyncroApp {
                             .flex_1()
                             .overflow_y_scroll()
                             .p_6()
-                            .child(body),
+                            .child(div().w_full().max_w(px(760.0)).mx_auto().child(body)),
                     ),
             )
     }

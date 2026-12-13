@@ -9,6 +9,15 @@ use crate::types::Feedback;
 impl SyncroApp {
     /// Fetches daemon status, active config, and trusted peers off the UI thread.
     pub fn refresh(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_with_mode(true, window, cx);
+    }
+
+    /// Refreshes only live status and radar data without overwriting unsaved form edits.
+    pub fn refresh_live(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_with_mode(false, window, cx);
+    }
+
+    fn refresh_with_mode(&self, sync_forms: bool, window: &mut Window, cx: &mut Context<Self>) {
         let socket = self.socket_path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -20,12 +29,14 @@ impl SyncroApp {
                 app.loading = false;
                 match result {
                     Ok(snapshot) => {
-                        app.apply_snapshot(snapshot, window, cx);
+                        app.apply_snapshot(snapshot, sync_forms, window, cx);
                         app.daemon_online = true;
                     }
                     Err(err) => {
                         app.daemon_online = false;
-                        app.feedback = Some(Feedback::Error(err.into()));
+                        if sync_forms {
+                            app.feedback = Some(Feedback::Error(err.into()));
+                        }
                     }
                 }
                 cx.notify();
@@ -180,6 +191,7 @@ impl SyncroApp {
     fn apply_snapshot(
         &mut self,
         snapshot: DaemonSnapshot,
+        sync_forms: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -197,12 +209,14 @@ impl SyncroApp {
             self.identity_fingerprint = identity_fingerprint;
         }
 
-        self.input_form.apply_config(&snapshot.config, window, cx);
-        self.network_form.apply_config(&snapshot.config, window, cx);
+        if sync_forms {
+            self.input_form.apply_config(&snapshot.config, window, cx);
+            self.network_form.apply_config(&snapshot.config, window, cx);
+            self.config = snapshot.config;
+        }
         self.trusted_peers = snapshot.trusted_peers;
         self.nearby_peers = snapshot.nearby_peers;
         self.discoverable = snapshot.discoverable;
-        self.config = snapshot.config;
     }
 
     /// Adds a peer discovered on the LAN radar with a single click and triggers connection.
