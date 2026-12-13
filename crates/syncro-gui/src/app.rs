@@ -6,13 +6,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use syncro_config::AppConfig;
-use syncro_ipc::{IpcRequest, default_socket_path};
+use syncro_ipc::{IpcRequest, NearbyPeerInfo, default_socket_path};
 
 use crate::components::{render_feedback_banner, render_header, render_sidebar};
 use crate::types::{Feedback, NavSection};
 use crate::views::{
-    InputSettingsState, NetworkSettingsState, OverviewProps, PeersFormState, PeersViewProps,
-    render_input_settings, render_network_settings, render_overview, render_peers,
+    InputSettingsState, NetworkSettingsState, OverviewProps, PeersCallbacks, PeersFormState,
+    PeersViewProps, render_input_settings, render_network_settings, render_overview, render_peers,
 };
 
 /// Root view coordinating `syncrod` session state, section forms, and shell layout.
@@ -29,6 +29,9 @@ pub struct SyncroApp {
     pub(crate) identity_fingerprint: String,
     pub(crate) config: AppConfig,
     pub(crate) trusted_peers: Vec<String>,
+    pub(crate) nearby_peers: Vec<NearbyPeerInfo>,
+    pub(crate) discoverable: bool,
+    pub(crate) show_manual_peer_setup: bool,
 
     pub(crate) peers_form: PeersFormState,
     pub(crate) input_form: InputSettingsState,
@@ -51,6 +54,9 @@ impl SyncroApp {
             connected_peer: None,
             identity_fingerprint: "Unavailable".to_owned(),
             trusted_peers: Vec::new(),
+            nearby_peers: Vec::new(),
+            discoverable: true,
+            show_manual_peer_setup: false,
 
             peers_form: PeersFormState::new(window, cx),
             input_form: InputSettingsState::new(&defaults, window, cx),
@@ -102,21 +108,34 @@ impl Render for SyncroApp {
             NavSection::Peers => {
                 let props = PeersViewProps {
                     daemon_online,
+                    discoverable: self.discoverable,
+                    show_manual_setup: self.show_manual_peer_setup,
+                    nearby_peers: &self.nearby_peers,
                     configured_peers: &self.config.peers,
                     trusted_peers: &self.trusted_peers,
                     form: &self.peers_form,
                 };
-                render_peers(
-                    props,
-                    cx,
-                    |app, window, cx| app.add_peer(window, cx),
-                    |app, name, window, cx| app.remove_configured_peer(name, window, cx),
-                    |app, window, cx| app.trust_peer(window, cx),
-                    |app, peer_id, window, cx| {
+                let callbacks = PeersCallbacks::<Self> {
+                    on_toggle_discoverable: |app, enabled, window, cx| {
+                        app.set_discoverable(enabled, window, cx);
+                    },
+                    on_pair_nearby: |app, peer, window, cx| {
+                        app.pair_nearby_peer(peer, window, cx);
+                    },
+                    on_toggle_manual: |app, cx| {
+                        app.show_manual_peer_setup = !app.show_manual_peer_setup;
+                        cx.notify();
+                    },
+                    on_add_peer: |app, window, cx| app.add_peer(window, cx),
+                    on_remove_peer: |app, name, window, cx| {
+                        app.remove_configured_peer(name, window, cx);
+                    },
+                    on_trust_peer: |app, window, cx| app.trust_peer(window, cx),
+                    on_revoke_peer: |app, peer_id, window, cx| {
                         app.send_action(IpcRequest::RemovePeer { peer_id }, window, cx);
                     },
-                )
-                .into_any_element()
+                };
+                render_peers(props, callbacks, cx).into_any_element()
             }
             NavSection::Input => render_input_settings(
                 daemon_online,
