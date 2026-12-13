@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SyncroInput
+GenericName=Software KVM
+Comment=Ultra-low-latency peer-to-peer keyboard and mouse sharing for Linux
+Exec=syncro-gui
+Icon=syncroinput
+Terminal=false
+Categories=Utility;Network;System;
+Keywords=kvm;mouse;keyboard;share;lan;evdev;uinput;
+StartupNotify=true

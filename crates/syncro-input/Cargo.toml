@@ -1,0 +1,13 @@
+[package]
+name = "syncro-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+evdev.workspace = true
+syncro-protocol = { path = "../syncro-protocol" }
+thiserror.workspace = true
+
+[lints]
+workspace = true
