@@ -468,6 +468,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "syncro-core"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "syncro-crypto"
 version = "0.1.0"
 dependencies = [
