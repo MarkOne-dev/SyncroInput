@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>SyncroInput</short>
+  <description>Ultra-low-latency peer-to-peer software KVM for Linux (TCP control, UDP motion, LAN multicast radar).</description>
+  <port protocol="tcp" port="24800"/>
+  <port protocol="udp" port="24801"/>
+  <port protocol="udp" port="24802"/>
+</service>
