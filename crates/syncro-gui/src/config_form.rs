@@ -1,65 +1,37 @@
-use syncro_config::{AppConfig, PeerConfig};
+use gpui_kit::component::input::InputState;
+use gpui_kit::{AppContext as _, Context, Entity, Window};
+use syncro_config::PeerConfig;
 
-/// Raw string values collected from the GUI configuration form inputs.
-pub struct ConfigFormValues {
-    pub node_name: String,
-    pub bind_address: String,
-    pub tcp_port: String,
-    pub udp_port: String,
-    pub heartbeat_interval_ms: String,
-    pub heartbeat_timeout_ms: String,
-    pub switch_hotkey: String,
-    pub panic_hotkey: String,
-    pub switch_cooldown_ms: String,
-    pub clipboard_enabled: bool,
-    pub clipboard_max_bytes: String,
-    pub trust_on_first_use: bool,
+/// Creates a stateful text input owned by the caller view context.
+pub fn new_input<T: 'static>(
+    window: &mut Window,
+    cx: &mut Context<T>,
+    placeholder: &str,
+    default_value: &str,
+) -> Entity<InputState> {
+    let placeholder = placeholder.to_owned();
+    let default_value = default_value.to_owned();
+    cx.new(|cx| {
+        let state = InputState::new(window, cx).placeholder(placeholder);
+        if default_value.is_empty() {
+            state
+        } else {
+            state.default_value(default_value)
+        }
+    })
 }
 
-/// Parses and validates raw form strings on top of `base`, returning an updated [`AppConfig`].
-pub fn build_config(base: &AppConfig, values: ConfigFormValues) -> Result<AppConfig, String> {
-    let mut updated = base.clone();
-    updated.node_name = values.node_name.trim().to_owned();
-    updated.network.bind_address = values.bind_address.trim().to_owned();
-    updated.network.tcp_port = values
-        .tcp_port
-        .trim()
-        .parse::<u16>()
-        .map_err(|_| "TCP port must be a number between 1 and 65535.".to_owned())?;
-    updated.network.udp_port = values
-        .udp_port
-        .trim()
-        .parse::<u16>()
-        .map_err(|_| "UDP port must be a number between 1 and 65535.".to_owned())?;
-    updated.network.heartbeat_interval_ms = values
-        .heartbeat_interval_ms
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| "Heartbeat interval must be a positive integer (ms).".to_owned())?;
-    updated.network.heartbeat_timeout_ms = values
-        .heartbeat_timeout_ms
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| "Heartbeat timeout must be a positive integer (ms).".to_owned())?;
-
-    updated.input.switch_hotkey = values.switch_hotkey.trim().to_owned();
-    updated.input.panic_hotkey = values.panic_hotkey.trim().to_owned();
-    updated.input.switch_cooldown_ms = values
-        .switch_cooldown_ms
-        .trim()
-        .parse::<u64>()
-        .map_err(|_| "Switch cooldown must be a non-negative integer (ms).".to_owned())?;
-
-    updated.clipboard.enabled = values.clipboard_enabled;
-    updated.clipboard.max_bytes = values
-        .clipboard_max_bytes
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| "Clipboard max size must be a positive integer (bytes).".to_owned())?;
-
-    updated.security.trust_on_first_use = values.trust_on_first_use;
-    updated.validate().map_err(|err| err.to_string())?;
-    Ok(updated)
+/// Replaces the current text of a retained [`InputState`] entity.
+pub fn set_input<T: 'static>(
+    input: &Entity<InputState>,
+    value: &str,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    let value = value.to_owned();
+    input.update(cx, |state, cx| {
+        state.set_value(value, window, cx);
+    });
 }
 
 /// Parses and validates a new peer entry from raw GUI input strings.
