@@ -1,1 +1,103 @@
 //! Local Unix Domain Socket IPC contract between `syncrod` and unprivileged UI/CLI clients.
+
+use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Default filename for the daemon's local Unix Domain Socket.
+pub const DEFAULT_SOCKET_NAME: &str = "syncroinput.sock";
+
+/// Errors returned while serializing or deserializing IPC messages.
+#[derive(Debug, Error)]
+pub enum IpcError {
+    /// Failed to encode or decode a JSON-line IPC message.
+    #[error("IPC JSON codec error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Requests sent by unprivileged CLI, GUI, or session-agent clients to `syncrod`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IpcRequest {
+    /// Query current daemon status, identity fingerprint, and active role.
+    GetStatus,
+    /// List trusted peers recorded in `known_peers`.
+    ListPeers,
+    /// Explicitly trust a peer's public key (SSH-style TOFU approval).
+    TrustPeer {
+        /// Node label identifying the peer.
+        peer_id: String,
+        /// Lowercase or uppercase hex-encoded 32-byte Ed25519 public key.
+        public_key_hex: String,
+    },
+    /// Remove a peer from the trusted store.
+    RemovePeer {
+        /// Node label to remove.
+        peer_id: String,
+    },
+    /// Request a control handoff toggle to the connected peer.
+    SwitchControl,
+    /// Unconditionally release local grab and/or remote virtual keys.
+    ReleaseControl,
+    /// Request graceful daemon shutdown.
+    Shutdown,
+}
+
+/// Responses sent by `syncrod` back to local IPC clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IpcResponse {
+    /// Current runtime status snapshot.
+    Status {
+        /// Local node label.
+        node_name: String,
+        /// Current control state (`idle`, `sending`, or `receiving`).
+        state: String,
+        /// Currently connected peer name, if any.
+        connected_peer: Option<String>,
+        /// Bound TCP control port.
+        tcp_port: u16,
+        /// Bound UDP motion port.
+        udp_port: u16,
+        /// SHA-256 hex fingerprint of the local identity key.
+        identity_fingerprint: String,
+    },
+    /// Trusted peer entries serialized as `<peer_id> <hex_public_key>`.
+    Peers {
+        /// Known-peer entry lines.
+        entries: Vec<String>,
+    },
+    /// Generic success acknowledgement.
+    Ok {
+        /// Human-readable status message.
+        message: String,
+    },
+    /// Structured error response.
+    Error {
+        /// Human-readable failure reason.
+        message: String,
+    },
+}
+
+/// Resolves the default distro-agnostic Unix Domain Socket path.
+///
+/// Uses `$XDG_RUNTIME_DIR/syncroinput.sock` when available, falling back to
+/// `/run/syncroinput.sock`.
+pub fn default_socket_path() -> PathBuf {
+    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(runtime_dir).join(DEFAULT_SOCKET_NAME);
+    }
+    PathBuf::from("/run").join(DEFAULT_SOCKET_NAME)
+}
+
+/// Encodes a serializable IPC message as a newline-terminated JSON string.
+pub fn encode_line<T: Serialize>(message: &T) -> Result<String, IpcError> {
+    let mut line = serde_json::to_string(message)?;
+    line.push('\n');
+    Ok(line)
+}
+
+/// Decodes a single JSON-line IPC message (leading/trailing whitespace is trimmed).
+pub fn decode_line<T: for<'de> Deserialize<'de>>(line: &str) -> Result<T, IpcError> {
+    Ok(serde_json::from_str(line.trim())?)
+}
