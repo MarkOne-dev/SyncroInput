@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
@@ -32,6 +33,7 @@ pub struct SyncroApp {
     pub(crate) trusted_peers: Vec<String>,
     pub(crate) nearby_peers: Vec<NearbyPeerInfo>,
     pub(crate) discoverable: bool,
+    pub(crate) radar_phase: f32,
     pub(crate) show_manual_peer_setup: bool,
 
     pub(crate) peers_form: PeersFormState,
@@ -57,6 +59,7 @@ impl SyncroApp {
             trusted_peers: Vec::new(),
             nearby_peers: Vec::new(),
             discoverable: true,
+            radar_phase: 0.0,
             show_manual_peer_setup: false,
 
             peers_form: PeersFormState::new(window, cx),
@@ -66,7 +69,28 @@ impl SyncroApp {
         };
 
         app.refresh(window, cx);
+        app.start_radar_animation(window, cx);
         app
+    }
+
+    fn start_radar_animation(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let keep_running = this.update_in(cx, |app, _, cx| {
+                    if app.section == NavSection::Overview && app.discoverable {
+                        app.radar_phase = (app.radar_phase + 0.012).rem_euclid(1.0);
+                        cx.notify();
+                    }
+                });
+                if keep_running.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 }
 
@@ -89,6 +113,7 @@ impl Render for SyncroApp {
                     connected_peer: self.connected_peer.as_deref(),
                     daemon_online,
                     discoverable: self.discoverable,
+                    scan_phase: self.radar_phase,
                     nearby_peers: &self.nearby_peers,
                 };
                 let callbacks = OverviewCallbacks::<Self> {

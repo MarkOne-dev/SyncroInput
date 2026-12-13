@@ -16,14 +16,13 @@ use crate::components::card_container;
 const RADAR_SIZE: f32 = 300.0;
 const RADAR_CENTER: f32 = RADAR_SIZE / 2.0;
 
-/// Renders a visual concentric-ring LAN radar displaying nearby SyncroInput devices.
-///
-/// Discovered peers are placed at deterministic angles/rings derived from their
-/// fingerprint prefix so nodes never jump around between refreshes.
+/// Renders a visual concentric-ring LAN radar with an animated sonar pulse
+/// and orbiting sweep marker while discovery is active.
 pub fn render_radar<T: 'static>(
     local_node_name: &str,
     nearby_peers: &[NearbyPeerInfo],
     discoverable: bool,
+    scan_phase: f32,
     cx: &mut Context<T>,
     on_toggle_discoverable: impl Fn(&mut T, bool, &mut Window, &mut Context<T>) + 'static,
     on_pair_nearby: impl Fn(&mut T, NearbyPeerInfo, &mut Window, &mut Context<T>) + 'static + Clone,
@@ -67,6 +66,32 @@ pub fn render_radar<T: 'static>(
         "Scanning local network… Open SyncroInput on another machine to see it appear here."
     } else {
         "Click a device node on the radar to pair in one click."
+    };
+
+    let pulse_layers = if discoverable {
+        let phase_a = scan_phase.rem_euclid(1.0);
+        let phase_b = (scan_phase + 0.5).rem_euclid(1.0);
+
+        let sweep_angle = phase_a * TAU;
+        let sweep_x = RADAR_CENTER + 146.0 * sweep_angle.cos() - 5.0;
+        let sweep_y = RADAR_CENTER + 146.0 * sweep_angle.sin() - 5.0;
+
+        vec![
+            sonar_ring(phase_a, primary).into_any_element(),
+            sonar_ring(phase_b, primary).into_any_element(),
+            // Orbiting sweep beacon along the outer ring.
+            div()
+                .absolute()
+                .left(px(sweep_x))
+                .top(px(sweep_y))
+                .w(px(10.0))
+                .h(px(10.0))
+                .rounded_full()
+                .bg(primary)
+                .into_any_element(),
+        ]
+    } else {
+        Vec::new()
     };
 
     card_container(cx)
@@ -152,6 +177,8 @@ pub fn render_radar<T: 'static>(
                                 .h(px(RADAR_SIZE))
                                 .bg(border),
                         )
+                        // Animated sonar pulse rings and sweep marker.
+                        .children(pulse_layers)
                         // Local center node ("This PC").
                         .child(
                             div()
@@ -179,6 +206,21 @@ pub fn render_radar<T: 'static>(
                         .child(format!("{local_node_name} · {status_text}")),
                 ),
         )
+}
+
+fn sonar_ring(phase: f32, color: gpui_kit::Hsla) -> impl IntoElement {
+    let diameter = 56.0 + (RADAR_SIZE - 56.0) * phase;
+    let offset = (RADAR_SIZE - diameter) / 2.0;
+    let opacity = (1.0 - phase) * 0.55;
+    div()
+        .absolute()
+        .left(px(offset))
+        .top(px(offset))
+        .w(px(diameter))
+        .h(px(diameter))
+        .rounded_full()
+        .border_2()
+        .border_color(color.opacity(opacity))
 }
 
 fn compute_node_position(fingerprint_prefix: &str, index: usize) -> (f32, f32) {
