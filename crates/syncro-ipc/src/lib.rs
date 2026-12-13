@@ -31,6 +31,13 @@ pub enum IpcRequest {
     },
     /// List trusted peers recorded in `known_peers`.
     ListPeers,
+    /// Query peers currently discovered on the local LAN radar.
+    ListNearbyPeers,
+    /// Enable or disable broadcasting this node on the LAN radar.
+    SetDiscoverable {
+        /// Whether this node announces itself via LAN multicast beacons.
+        enabled: bool,
+    },
     /// Explicitly trust a peer's public key (SSH-style TOFU approval).
     TrustPeer {
         /// Node label identifying the peer.
@@ -49,6 +56,19 @@ pub enum IpcRequest {
     ReleaseControl,
     /// Request graceful daemon shutdown.
     Shutdown,
+}
+
+/// Metadata describing a peer discovered on the local network radar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NearbyPeerInfo {
+    /// Human-readable node label broadcast by the peer.
+    pub node_name: String,
+    /// IP address observed on the LAN beacon.
+    pub address: String,
+    /// TCP port where the peer listens for handshakes.
+    pub tcp_port: u16,
+    /// Short SHA-256 fingerprint prefix for visual identification.
+    pub fingerprint_prefix: String,
 }
 
 /// Responses sent by `syncrod` back to local IPC clients.
@@ -74,6 +94,13 @@ pub enum IpcResponse {
     Peers {
         /// Known-peer entry lines.
         entries: Vec<String>,
+    },
+    /// Peers currently visible on the LAN multicast radar.
+    NearbyPeers {
+        /// Active nearby peers.
+        peers: Vec<NearbyPeerInfo>,
+        /// Whether this node is currently discoverable on the LAN.
+        discoverable: bool,
     },
     /// Full active configuration document returned to GUI clients.
     Config {

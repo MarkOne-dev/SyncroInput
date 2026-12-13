@@ -6,6 +6,7 @@
 
 mod input_loop;
 mod ipc_server;
+mod radar;
 mod session;
 
 use std::fs;
@@ -21,7 +22,7 @@ use syncro_config::{AppConfig, default_config_dir, default_config_path, load_fro
 use syncro_core::ControlState;
 use syncro_crypto::{IdentityKeypair, KnownPeers};
 use syncro_ipc::default_socket_path;
-use syncro_net::{accept_handshake, initiate_handshake};
+use syncro_net::{NearbyPeerRegistry, accept_handshake, initiate_handshake};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::sleep;
@@ -115,6 +116,8 @@ async fn run() -> Result<(), String> {
         shutdown_rx.clone(),
     );
 
+    let local_fp_prefix: String = identity.fingerprint().chars().take(12).collect();
+
     let state = Arc::new(Mutex::new(DaemonState {
         config,
         config_path: args.config_path.clone(),
@@ -123,9 +126,17 @@ async fn run() -> Result<(), String> {
         known_peers_path,
         control_state: ControlState::Idle,
         connected_peer: None,
+        discoverable: true,
+        nearby_peers: NearbyPeerRegistry::new(),
         command_tx: cmd_tx,
         config_changed_tx,
     }));
+
+    let radar_state = Arc::clone(&state);
+    let radar_shutdown_rx = shutdown_rx.clone();
+    let radar_task = tokio::spawn(async move {
+        radar::run_radar(radar_state, local_fp_prefix, radar_shutdown_rx).await;
+    });
 
     // Dedicated IPC acceptor task so the UI remains responsive even during active sessions.
     let ipc_state = Arc::clone(&state);
@@ -240,6 +251,7 @@ async fn run() -> Result<(), String> {
 
     let _ = grab_tx.send(false);
     let _ = shutdown_tx.send(true);
+    let _ = radar_task.await;
     let _ = ipc_task.await;
     let _ = fs::remove_file(&args.socket_path);
     println!("syncrod stopped cleanly");

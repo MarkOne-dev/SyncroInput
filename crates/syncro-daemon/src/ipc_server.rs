@@ -6,7 +6,8 @@ use std::time::Duration;
 use syncro_config::{AppConfig, save_to_file};
 use syncro_core::ControlState;
 use syncro_crypto::{IdentityKeypair, KEY_LEN, KnownPeers};
-use syncro_ipc::{IpcRequest, IpcResponse, decode_line, encode_line};
+use syncro_ipc::{IpcRequest, IpcResponse, NearbyPeerInfo, decode_line, encode_line};
+use syncro_net::NearbyPeerRegistry;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, mpsc, watch};
@@ -29,6 +30,8 @@ pub struct DaemonState {
     pub known_peers_path: PathBuf,
     pub control_state: ControlState,
     pub connected_peer: Option<String>,
+    pub discoverable: bool,
+    pub nearby_peers: NearbyPeerRegistry,
     pub command_tx: mpsc::Sender<SessionCommand>,
     pub config_changed_tx: watch::Sender<u64>,
 }
@@ -153,6 +156,35 @@ async fn process_ipc_request(
                 .map(str::to_owned)
                 .collect();
             IpcResponse::Peers { entries }
+        }
+        IpcRequest::ListNearbyPeers => {
+            let guard = state.lock().await;
+            let peers = guard
+                .nearby_peers
+                .snapshot()
+                .into_iter()
+                .map(|peer| NearbyPeerInfo {
+                    node_name: peer.node_name,
+                    address: peer.address.to_string(),
+                    tcp_port: peer.tcp_port,
+                    fingerprint_prefix: peer.fingerprint_prefix,
+                })
+                .collect();
+            IpcResponse::NearbyPeers {
+                peers,
+                discoverable: guard.discoverable,
+            }
+        }
+        IpcRequest::SetDiscoverable { enabled } => {
+            state.lock().await.discoverable = enabled;
+            let msg = if enabled {
+                "LAN discovery enabled"
+            } else {
+                "LAN discovery disabled"
+            };
+            IpcResponse::Ok {
+                message: msg.to_owned(),
+            }
         }
         IpcRequest::TrustPeer {
             peer_id,
