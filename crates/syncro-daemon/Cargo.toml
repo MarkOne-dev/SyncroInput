@@ -15,6 +15,7 @@ syncro-crypto = { path = "../syncro-crypto" }
 syncro-input = { path = "../syncro-input" }
 syncro-ipc = { path = "../syncro-ipc" }
 syncro-net = { path = "../syncro-net" }
+syncro-protocol = { path = "../syncro-protocol" }
 tokio.workspace = true
 
 [lints]
