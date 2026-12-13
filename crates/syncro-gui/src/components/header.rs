@@ -7,14 +7,12 @@ use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, di
 
 use crate::types::NavSection;
 
-/// Renders the top header bar with section info, status indicator, and contextual actions.
-///
-/// The destructive `Release Control` button is only shown while control is actively
-/// being sent or received, keeping the header calm during idle state.
+/// Renders the top header bar with section info, explicit control ownership, and actions.
 pub fn render_header<T: 'static>(
     section: NavSection,
     daemon_online: bool,
     control_state: &str,
+    connected_peer: Option<&str>,
     loading: bool,
     cx: &mut Context<T>,
     on_refresh: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
@@ -26,15 +24,30 @@ pub fn render_header<T: 'static>(
     let muted_fg = theme.muted_foreground;
     let is_active_session = daemon_online && control_state != "idle";
 
-    let status_label = if daemon_online {
-        format!("Online · {control_state}")
-    } else {
+    let status_label = if !daemon_online {
         "Offline".to_owned()
+    } else if control_state == "sending" {
+        match connected_peer {
+            Some(peer) => format!("Controlling \"{peer}\""),
+            None => "Controlling remote".to_owned(),
+        }
+    } else if control_state == "receiving" {
+        match connected_peer {
+            Some(peer) => format!("Controlled by \"{peer}\""),
+            None => "Controlled remotely".to_owned(),
+        }
+    } else {
+        match connected_peer {
+            Some(peer) => format!("Connected · {peer}"),
+            None => "Idle".to_owned(),
+        }
     };
-    let dot_color = if daemon_online {
+    let dot_color = if !daemon_online {
+        theme.danger
+    } else if is_active_session {
         theme.primary
     } else {
-        theme.danger
+        theme.muted_foreground
     };
 
     let release_btn = if is_active_session {
@@ -89,11 +102,12 @@ pub fn render_header<T: 'static>(
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(border)
+                        .border_color(if is_active_session { theme.primary } else { border })
                         .flex()
                         .items_center()
                         .gap_1p5()
                         .text_xs()
+                        .font_medium()
                         .text_color(fg)
                         .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
                         .child(status_label),
