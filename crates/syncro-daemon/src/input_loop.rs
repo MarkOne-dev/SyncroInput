@@ -2,7 +2,7 @@ use std::thread;
 use std::time::Duration;
 
 use syncro_input::{
-    Hotkey, HotkeyMatcher, discover_input_devices, from_evdev_event, open_device,
+    Device, Hotkey, HotkeyMatcher, discover_input_devices, from_evdev_event, open_device,
 };
 use syncro_protocol::InputEvent;
 use tokio::sync::{mpsc, watch};
@@ -147,7 +147,7 @@ pub fn spawn_input_capture(
         .ok();
 }
 
-fn set_grab_all(devices: &mut [(String, evdev::Device)], grab: bool) {
+fn set_grab_all(devices: &mut [(String, Device)], grab: bool) {
     for (name, device) in devices {
         let result = if grab {
             device.grab()

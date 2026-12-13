@@ -1,60 +1,36 @@
 //! SyncroInput background daemon (`syncrod`).
 //!
-//! Coordinates configuration, SSH-style identity keys, encrypted hybrid networking
-//! (`TCP_NODELAY` + AEAD UDP), and local Unix Domain Socket IPC for CLI/GUI clients.
+//! Coordinates configuration, SSH-style identity keys, `evdev`/`uinput` input
+//! capture/injection, encrypted hybrid networking (`TCP_NODELAY` + AEAD UDP),
+//! and local Unix Domain Socket IPC for `syncro-gui`.
+
+mod input_loop;
+mod ipc_server;
+mod session;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use input_loop::{LocalInputEvent, spawn_input_capture};
+use ipc_server::{DaemonState, SessionCommand, bind_ipc_socket, handle_ipc_client};
+use session::run_session;
 use syncro_config::{AppConfig, default_config_dir, default_config_path, load_from_file, save_to_file};
-use syncro_core::{ControlState, SessionStateMachine, StateEvent};
-use syncro_crypto::{IdentityKeypair, KEY_LEN, KnownPeers};
-use syncro_ipc::{IpcRequest, IpcResponse, decode_line, default_socket_path, encode_line};
-use syncro_net::accept_handshake;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, UdpSocket, UnixListener, UnixStream};
-use tokio::sync::{Mutex, watch};
+use syncro_core::ControlState;
+use syncro_crypto::{IdentityKeypair, KnownPeers};
+use syncro_ipc::default_socket_path;
+use syncro_net::{accept_handshake, initiate_handshake};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::time::sleep;
 
 struct DaemonArgs {
     config_path: PathBuf,
     socket_path: PathBuf,
     print_identity: bool,
     show_help: bool,
-}
-
-struct DaemonState {
-    config: AppConfig,
-    config_path: PathBuf,
-    identity: IdentityKeypair,
-    known_peers: KnownPeers,
-    known_peers_path: PathBuf,
-    state_machine: SessionStateMachine,
-    connected_peer: Option<String>,
-    started_at: Instant,
-}
-
-impl DaemonState {
-    fn state_label(&self) -> &'static str {
-        match self.state_machine.state() {
-            ControlState::Idle => "idle",
-            ControlState::Sending => "sending",
-            ControlState::Receiving => "receiving",
-        }
-    }
-
-    fn status_response(&self) -> IpcResponse {
-        IpcResponse::Status {
-            node_name: self.config.node_name.clone(),
-            state: self.state_label().to_owned(),
-            connected_peer: self.connected_peer.clone(),
-            tcp_port: self.config.network.tcp_port,
-            udp_port: self.config.network.udp_port,
-            identity_fingerprint: self.identity.fingerprint(),
-        }
-    }
 }
 
 #[tokio::main]
@@ -109,23 +85,12 @@ async fn run() -> Result<(), String> {
 
     let tcp_bind = format!("{}:{}", config.network.bind_address, config.network.tcp_port);
     let udp_bind = format!("{}:{}", config.network.bind_address, config.network.udp_port);
+    let local_udp_port = config.network.udp_port;
 
     let tcp_listener = TcpListener::bind(&tcp_bind)
         .await
         .map_err(|err| format!("failed to bind TCP listener on {tcp_bind}: {err}"))?;
-    let udp_socket = UdpSocket::bind(&udp_bind)
-        .await
-        .map_err(|err| format!("failed to bind UDP socket on {udp_bind}: {err}"))?;
-    let local_udp_port = udp_socket
-        .local_addr()
-        .map_err(|err| format!("failed to query UDP address: {err}"))?
-        .port();
-
     let ipc_listener = bind_ipc_socket(&args.socket_path)?;
-    let state_machine = SessionStateMachine::new(
-        Duration::from_millis(config.input.switch_cooldown_ms),
-        Duration::from_millis(config.network.heartbeat_timeout_ms),
-    );
 
     println!(
         "syncrod listening (node={}, tcp={}, udp={}, ipc={}, fingerprint={})",
@@ -136,222 +101,207 @@ async fn run() -> Result<(), String> {
         identity.fingerprint()
     );
 
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (grab_tx, grab_rx) = watch::channel(false);
+    let (config_changed_tx, mut config_changed_rx) = watch::channel(0u64);
+    let (local_input_tx, mut local_input_rx) = mpsc::channel::<LocalInputEvent>(256);
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<SessionCommand>(32);
+
+    spawn_input_capture(
+        config.input.switch_hotkey.clone(),
+        config.input.panic_hotkey.clone(),
+        local_input_tx,
+        grab_rx,
+        shutdown_rx.clone(),
+    );
+
     let state = Arc::new(Mutex::new(DaemonState {
         config,
         config_path: args.config_path.clone(),
         identity,
         known_peers,
         known_peers_path,
-        state_machine,
+        control_state: ControlState::Idle,
         connected_peer: None,
-        started_at: Instant::now(),
+        command_tx: cmd_tx,
+        config_changed_tx,
     }));
 
-    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    // Dedicated IPC acceptor task so the UI remains responsive even during active sessions.
+    let ipc_state = Arc::clone(&state);
+    let ipc_shutdown_tx = shutdown_tx.clone();
+    let mut ipc_shutdown_rx = shutdown_rx.clone();
+    let ipc_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = ipc_shutdown_rx.changed() => {
+                    if changed.is_err() || *ipc_shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accepted = ipc_listener.accept() => {
+                    match accepted {
+                        Ok((stream, _)) => {
+                            let shared = Arc::clone(&ipc_state);
+                            let tx = ipc_shutdown_tx.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = handle_ipc_client(stream, shared, tx).await {
+                                    eprintln!("IPC client error: {err}");
+                                }
+                            });
+                        }
+                        Err(err) => eprintln!("IPC accept error: {err}"),
+                    }
+                }
+            }
+        }
+    });
 
+    // Main connection loop: accepts inbound peers or dials configured outbound peers.
     loop {
-        tokio::select! {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        let established = tokio::select! {
             ctrl_c = tokio::signal::ctrl_c() => {
                 if let Err(err) = ctrl_c {
                     eprintln!("failed to listen for Ctrl+C: {err}");
                 }
+                let _ = shutdown_tx.send(true);
                 break;
             }
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
+                continue;
             }
-            accepted_ipc = ipc_listener.accept() => {
-                match accepted_ipc {
-                    Ok((stream, _)) => {
-                        let shared = Arc::clone(&state);
-                        let tx = shutdown_tx.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = handle_ipc_client(stream, shared, tx).await {
-                                eprintln!("IPC client error: {err}");
-                            }
-                        });
-                    }
-                    Err(err) => {
-                        eprintln!("IPC accept error: {err}");
-                    }
+            _ = local_input_rx.recv() => continue,
+            Some(cmd) = cmd_rx.recv() => {
+                if cmd == SessionCommand::ReleaseControl {
+                    let _ = grab_tx.send(false);
                 }
+                continue;
             }
-            accepted_tcp = tcp_listener.accept() => {
-                match accepted_tcp {
+            accepted = tcp_listener.accept() => {
+                match accepted {
                     Ok((stream, addr)) => {
-                        let (node_name, identity, mut known_peers, auto_trust) = {
-                            let guard = state.lock().await;
-                            (
-                                guard.config.node_name.clone(),
-                                guard.identity.clone(),
-                                guard.known_peers.clone(),
-                                guard.config.security.trust_on_first_use,
-                            )
-                        };
-                        match accept_handshake(
-                            stream,
-                            &node_name,
-                            &identity,
-                            local_udp_port,
-                            &mut known_peers,
-                            auto_trust,
-                        )
-                        .await
-                        {
+                        let (node_name, identity, mut known_peers, auto_trust) = snapshot_handshake_params(&state).await;
+                        match accept_handshake(stream, &node_name, &identity, local_udp_port, &mut known_peers, auto_trust).await {
                             Ok(session) => {
-                                println!("accepted authenticated peer '{}' from {addr}", session.peer.node_name);
-                                let mut guard = state.lock().await;
-                                guard.known_peers = known_peers;
-                                if let Err(err) = guard.known_peers.save_to_file(&guard.known_peers_path) {
-                                    eprintln!("failed to persist known_peers: {err}");
-                                }
-                                guard.connected_peer = Some(session.peer.node_name.clone());
+                                persist_peers(&state, known_peers).await;
+                                Some(session)
                             }
                             Err(err) => {
                                 eprintln!("rejected peer from {addr}: {err}");
+                                None
                             }
                         }
                     }
                     Err(err) => {
                         eprintln!("TCP accept error: {err}");
+                        None
                     }
+                }
+            }
+            _ = sleep(Duration::from_secs(2)) => {
+                try_connect_configured_peer(&state, local_udp_port).await
+            }
+            changed = config_changed_rx.changed() => {
+                if changed.is_ok() {
+                    try_connect_configured_peer(&state, local_udp_port).await
+                } else {
+                    None
+                }
+            }
+        };
+
+        if let Some(session) = established {
+            match UdpSocket::bind(&udp_bind).await {
+                Ok(udp_socket) => {
+                    run_session(
+                        session,
+                        udp_socket,
+                        Arc::clone(&state),
+                        &mut local_input_rx,
+                        &mut cmd_rx,
+                        &grab_tx,
+                        &mut shutdown_rx,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    eprintln!("failed to bind UDP socket on {udp_bind}: {err}");
                 }
             }
         }
     }
 
+    let _ = grab_tx.send(false);
+    let _ = shutdown_tx.send(true);
+    let _ = ipc_task.await;
     let _ = fs::remove_file(&args.socket_path);
     println!("syncrod stopped cleanly");
     Ok(())
 }
 
-async fn handle_ipc_client(
-    stream: UnixStream,
-    state: Arc<Mutex<DaemonState>>,
-    shutdown_tx: watch::Sender<bool>,
-) -> Result<(), String> {
-    let (reader, mut writer) = stream.into_split();
-    let mut lines = BufReader::new(reader).lines();
-
-    while let Some(line) = lines
-        .next_line()
-        .await
-        .map_err(|err| format!("failed reading IPC line: {err}"))?
-    {
-        let response = match decode_line::<IpcRequest>(&line) {
-            Ok(req) => process_ipc_request(req, &state, &shutdown_tx).await,
-            Err(err) => IpcResponse::Error {
-                message: err.to_string(),
-            },
-        };
-        let encoded = encode_line(&response)
-            .map_err(|err| format!("failed encoding IPC response: {err}"))?;
-        writer
-            .write_all(encoded.as_bytes())
-            .await
-            .map_err(|err| format!("failed writing IPC response: {err}"))?;
-        writer
-            .flush()
-            .await
-            .map_err(|err| format!("failed flushing IPC response: {err}"))?;
-    }
-    Ok(())
+async fn snapshot_handshake_params(
+    state: &Arc<Mutex<DaemonState>>,
+) -> (String, IdentityKeypair, KnownPeers, bool) {
+    let guard = state.lock().await;
+    (
+        guard.config.node_name.clone(),
+        guard.identity.clone(),
+        guard.known_peers.clone(),
+        guard.config.security.trust_on_first_use,
+    )
 }
 
-async fn process_ipc_request(
-    request: IpcRequest,
-    state: &Arc<Mutex<DaemonState>>,
-    shutdown_tx: &watch::Sender<bool>,
-) -> IpcResponse {
+async fn persist_peers(state: &Arc<Mutex<DaemonState>>, known_peers: KnownPeers) {
     let mut guard = state.lock().await;
-    match request {
-        IpcRequest::GetStatus => guard.status_response(),
-        IpcRequest::GetConfig => IpcResponse::Config {
-            config: Box::new(guard.config.clone()),
-        },
-        IpcRequest::SaveConfig { config } => {
-            if let Err(err) = config.validate() {
-                return IpcResponse::Error {
-                    message: err.to_string(),
-                };
-            }
-            if let Err(err) = save_to_file(&guard.config_path, &config) {
-                return IpcResponse::Error {
-                    message: format!("failed to save config: {err}"),
-                };
-            }
-            guard.state_machine = SessionStateMachine::new(
-                Duration::from_millis(config.input.switch_cooldown_ms),
-                Duration::from_millis(config.network.heartbeat_timeout_ms),
-            );
-            guard.config = *config;
-            IpcResponse::Ok {
-                message: "configuration saved".to_owned(),
-            }
+    guard.known_peers = known_peers;
+    if let Err(err) = guard.known_peers.save_to_file(&guard.known_peers_path) {
+        eprintln!("failed to persist known_peers: {err}");
+    }
+}
+
+async fn try_connect_configured_peer(
+    state: &Arc<Mutex<DaemonState>>,
+    local_udp_port: u16,
+) -> Option<syncro_net::EstablishedSession> {
+    let (peers, node_name, identity, mut known_peers, auto_trust) = {
+        let guard = state.lock().await;
+        if guard.config.peers.is_empty() {
+            return None;
         }
-        IpcRequest::ListPeers => {
-            let entries = guard
-                .known_peers
-                .to_text()
-                .lines()
-                .map(str::to_owned)
-                .collect();
-            IpcResponse::Peers { entries }
-        }
-        IpcRequest::TrustPeer {
-            peer_id,
-            public_key_hex,
-        } => match decode_public_key_hex(&public_key_hex) {
-            Ok(key) => {
-                guard.known_peers.trust(&peer_id, key);
-                if let Err(err) = guard.known_peers.save_to_file(&guard.known_peers_path) {
-                    return IpcResponse::Error {
-                        message: format!("failed to persist known_peers: {err}"),
-                    };
-                }
-                IpcResponse::Ok {
-                    message: format!("trusted peer '{peer_id}'"),
-                }
+        (
+            guard.config.peers.clone(),
+            guard.config.node_name.clone(),
+            guard.identity.clone(),
+            guard.known_peers.clone(),
+            guard.config.security.trust_on_first_use,
+        )
+    };
+
+    for peer in peers {
+        let addr = format!("{}:{}", peer.address, peer.tcp_port);
+        let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_millis(800), TcpStream::connect(&addr)).await
+        else {
+            continue;
+        };
+        match initiate_handshake(stream, &node_name, &identity, local_udp_port, &mut known_peers, auto_trust).await {
+            Ok(session) => {
+                persist_peers(state, known_peers).await;
+                return Some(session);
             }
-            Err(message) => IpcResponse::Error { message },
-        },
-        IpcRequest::RemovePeer { peer_id } => {
-            if guard.known_peers.remove(&peer_id) {
-                if let Err(err) = guard.known_peers.save_to_file(&guard.known_peers_path) {
-                    return IpcResponse::Error {
-                        message: format!("failed to persist known_peers: {err}"),
-                    };
-                }
-                IpcResponse::Ok {
-                    message: format!("removed peer '{peer_id}'"),
-                }
-            } else {
-                IpcResponse::Error {
-                    message: format!("peer '{peer_id}' not found"),
-                }
-            }
-        }
-        IpcRequest::SwitchControl => {
-            let now = guard.started_at.elapsed();
-            let _actions = guard.state_machine.handle(StateEvent::LocalSwitchHotkey, now);
-            guard.status_response()
-        }
-        IpcRequest::ReleaseControl => {
-            let now = guard.started_at.elapsed();
-            let _actions = guard.state_machine.handle(StateEvent::PanicHotkey, now);
-            IpcResponse::Ok {
-                message: "control released".to_owned(),
-            }
-        }
-        IpcRequest::Shutdown => {
-            let _ = shutdown_tx.send(true);
-            IpcResponse::Ok {
-                message: "shutting down".to_owned(),
+            Err(err) => {
+                eprintln!("handshake with peer '{}' ({addr}) failed: {err}", peer.name);
             }
         }
     }
+    None
 }
 
 fn load_or_create_config(path: &Path) -> Result<AppConfig, String> {
@@ -361,52 +311,6 @@ fn load_or_create_config(path: &Path) -> Result<AppConfig, String> {
         let config = AppConfig::default();
         save_to_file(path, &config).map_err(|err| format!("failed to write default config: {err}"))?;
         Ok(config)
-    }
-}
-
-fn bind_ipc_socket(path: &Path) -> Result<UnixListener, String> {
-    if path.exists() {
-        fs::remove_file(path)
-            .map_err(|err| format!("failed removing stale socket '{}': {err}", path.display()))?;
-    }
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("failed creating socket dir '{}': {err}", parent.display()))?;
-    }
-    let listener = UnixListener::bind(path)
-        .map_err(|err| format!("failed binding IPC socket '{}': {err}", path.display()))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|err| {
-            format!("failed setting permissions on '{}': {err}", path.display())
-        })?;
-    }
-
-    Ok(listener)
-}
-
-fn decode_public_key_hex(input: &str) -> Result<[u8; KEY_LEN], String> {
-    let trimmed = input.trim();
-    if trimmed.len() != KEY_LEN * 2 {
-        return Err(format!("expected {} hex characters for public key", KEY_LEN * 2));
-    }
-    let mut out = [0u8; KEY_LEN];
-    for (idx, chunk) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let hi = decode_nibble(chunk[0])?;
-        let lo = decode_nibble(chunk[1])?;
-        out[idx] = (hi << 4) | lo;
-    }
-    Ok(out)
-}
-
-fn decode_nibble(byte: u8) -> Result<u8, String> {
-    match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err(format!("invalid hex character {:?}", byte as char)),
     }
 }
 

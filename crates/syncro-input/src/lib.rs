@@ -5,6 +5,7 @@ mod error;
 mod hotkey;
 mod state;
 
+pub use evdev::Device;
 pub use device::{
     DeviceKind, DiscoveredDevice, VIRTUAL_DEVICE_PREFIX, VIRTUAL_INPUT_NAME, VirtualInputDevice,
     discover_input_devices, is_virtual_device_name, open_device,
