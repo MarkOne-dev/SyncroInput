@@ -4,7 +4,11 @@
 //! workspace can share a single, deterministic wire format.
 
 mod error;
+mod event;
 mod frame;
 
 pub use error::ProtocolError;
-pub use frame::{FRAME_HEADER_LEN, FrameHeader, MAX_PAYLOAD_LEN, MessageType, PROTOCOL_MAGIC, PROTOCOL_VERSION};
+pub use event::{InputEvent, KeyState};
+pub use frame::{
+    FRAME_HEADER_LEN, FrameHeader, MAX_PAYLOAD_LEN, MessageType, PROTOCOL_MAGIC, PROTOCOL_VERSION,
+};
