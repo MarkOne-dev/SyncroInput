@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
+use syncro_config::AppConfig;
 use thiserror::Error;
 
 /// Default filename for the daemon's local Unix Domain Socket.
@@ -21,6 +22,13 @@ pub enum IpcError {
 pub enum IpcRequest {
     /// Query current daemon status, identity fingerprint, and active role.
     GetStatus,
+    /// Fetch the full active configuration document for GUI editing.
+    GetConfig,
+    /// Validate, persist, and apply an updated configuration document.
+    SaveConfig {
+        /// Updated configuration payload.
+        config: Box<AppConfig>,
+    },
     /// List trusted peers recorded in `known_peers`.
     ListPeers,
     /// Explicitly trust a peer's public key (SSH-style TOFU approval).
@@ -66,6 +74,11 @@ pub enum IpcResponse {
     Peers {
         /// Known-peer entry lines.
         entries: Vec<String>,
+    },
+    /// Full active configuration document returned to GUI clients.
+    Config {
+        /// Active daemon configuration.
+        config: Box<AppConfig>,
     },
     /// Generic success acknowledgement.
     Ok {
