@@ -1,5 +1,6 @@
 //! SyncroInput desktop configuration and control application built with GPUI Kit.
 
+mod actions;
 mod app;
 mod components;
 mod config_form;
