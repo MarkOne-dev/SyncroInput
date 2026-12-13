@@ -7,17 +7,27 @@ use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, di
 
 use crate::types::NavSection;
 
+/// Display snapshot for the top header bar.
+pub struct HeaderProps<'a> {
+    pub section: NavSection,
+    pub daemon_online: bool,
+    pub control_state: &'a str,
+    pub connected_peer: Option<&'a str>,
+    pub loading: bool,
+}
+
 /// Renders the top header bar with section info, explicit control ownership, and actions.
 pub fn render_header<T: 'static>(
-    section: NavSection,
-    daemon_online: bool,
-    control_state: &str,
-    connected_peer: Option<&str>,
-    loading: bool,
+    props: HeaderProps<'_>,
     cx: &mut Context<T>,
     on_refresh: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
     on_release: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> impl IntoElement {
+    let section = props.section;
+    let daemon_online = props.daemon_online;
+    let control_state = props.control_state;
+    let connected_peer = props.connected_peer;
+    let loading = props.loading;
     let theme = cx.theme();
     let border = theme.border;
     let fg = theme.foreground;
