@@ -217,6 +217,19 @@ impl SyncroApp {
         self.trusted_peers = snapshot.trusted_peers;
         self.nearby_peers = snapshot.nearby_peers;
         self.discoverable = snapshot.discoverable;
+        self.pending_pairing = snapshot.pending_pairing;
+    }
+
+    /// Approves or rejects a pending 6-digit SAS pairing request.
+    pub fn respond_pairing(
+        &mut self,
+        peer_id: String,
+        accept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_pairing = None;
+        self.send_action(IpcRequest::RespondPairing { peer_id, accept }, window, cx);
     }
 
     /// Adds a peer discovered on the LAN radar with a single click and triggers connection.

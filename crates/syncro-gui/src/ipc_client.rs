@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use syncro_config::AppConfig;
-use syncro_ipc::{IpcRequest, IpcResponse, NearbyPeerInfo, decode_line, encode_line};
+use syncro_ipc::{
+    IpcRequest, IpcResponse, NearbyPeerInfo, PendingPairingInfo, decode_line, encode_line,
+};
 
 const IPC_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -52,6 +54,8 @@ pub struct DaemonSnapshot {
     pub nearby_peers: Vec<NearbyPeerInfo>,
     /// Whether this node is currently discoverable on the LAN radar.
     pub discoverable: bool,
+    /// Pending SAS pairing confirmation awaiting user action, if any.
+    pub pending_pairing: Option<PendingPairingInfo>,
 }
 
 /// Fetches status, configuration, and trusted peers from `syncrod`.
@@ -72,11 +76,17 @@ pub fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot, String> {
         IpcResponse::Error { message } => return Err(message),
         other => return Err(format!("Unexpected nearby peers response: {other:?}")),
     };
+    let pending_pairing = match send_request(socket_path, &IpcRequest::GetPendingPairing)? {
+        IpcResponse::PendingPairing { pairing } => pairing,
+        IpcResponse::Error { message } => return Err(message),
+        other => return Err(format!("Unexpected pairing response: {other:?}")),
+    };
     Ok(DaemonSnapshot {
         status,
         config,
         trusted_peers,
         nearby_peers,
         discoverable,
+        pending_pairing,
     })
 }
