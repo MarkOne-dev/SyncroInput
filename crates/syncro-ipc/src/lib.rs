@@ -33,6 +33,15 @@ pub enum IpcRequest {
     ListPeers,
     /// Query peers currently discovered on the local LAN radar.
     ListNearbyPeers,
+    /// Query whether a peer handshake is waiting for SAS confirmation.
+    GetPendingPairing,
+    /// Approve or reject a pending SAS pairing request.
+    RespondPairing {
+        /// Node label of the peer awaiting confirmation.
+        peer_id: String,
+        /// `true` to trust and persist the peer key, `false` to reject.
+        accept: bool,
+    },
     /// Enable or disable broadcasting this node on the LAN radar.
     SetDiscoverable {
         /// Whether this node announces itself via LAN multicast beacons.
@@ -71,6 +80,19 @@ pub struct NearbyPeerInfo {
     pub fingerprint_prefix: String,
 }
 
+/// Metadata describing a handshake waiting for user confirmation of a 6-digit SAS code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPairingInfo {
+    /// Node label reported by the connecting peer.
+    pub peer_id: String,
+    /// Hex-encoded 32-byte Ed25519 public key presented by the peer.
+    pub public_key_hex: String,
+    /// Symmetric 6-digit Short Authentication String formatted as `"123 456"`.
+    pub sas_code: String,
+    /// Remote socket address observed during handshake.
+    pub address: String,
+}
+
 /// Responses sent by `syncrod` back to local IPC clients.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -101,6 +123,11 @@ pub enum IpcResponse {
         peers: Vec<NearbyPeerInfo>,
         /// Whether this node is currently discoverable on the LAN.
         discoverable: bool,
+    },
+    /// Pending SAS pairing prompt awaiting user decision, if any.
+    PendingPairing {
+        /// Active pairing request, or `None` when idle.
+        pairing: Option<PendingPairingInfo>,
     },
     /// Full active configuration document returned to GUI clients.
     Config {

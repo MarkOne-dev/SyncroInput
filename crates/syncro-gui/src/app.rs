@@ -7,9 +7,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use syncro_config::AppConfig;
-use syncro_ipc::{IpcRequest, NearbyPeerInfo, default_socket_path};
+use syncro_ipc::{IpcRequest, NearbyPeerInfo, PendingPairingInfo, default_socket_path};
 
-use crate::components::{render_feedback_banner, render_header, render_sidebar};
+use crate::components::{
+    render_feedback_banner, render_header, render_pairing_prompt, render_sidebar,
+};
 use crate::types::{Feedback, NavSection};
 use crate::views::{
     InputSettingsState, NetworkSettingsState, OverviewCallbacks, OverviewProps, PeersCallbacks,
@@ -33,6 +35,7 @@ pub struct SyncroApp {
     pub(crate) trusted_peers: Vec<String>,
     pub(crate) nearby_peers: Vec<NearbyPeerInfo>,
     pub(crate) discoverable: bool,
+    pub(crate) pending_pairing: Option<PendingPairingInfo>,
     pub(crate) radar_phase: f32,
     pub(crate) show_manual_peer_setup: bool,
 
@@ -59,6 +62,7 @@ impl SyncroApp {
             trusted_peers: Vec::new(),
             nearby_peers: Vec::new(),
             discoverable: true,
+            pending_pairing: None,
             radar_phase: 0.0,
             show_manual_peer_setup: false,
 
@@ -121,6 +125,7 @@ impl Render for SyncroApp {
         let loading = self.loading;
         let control_state = self.control_state.clone();
         let feedback = self.feedback.clone();
+        let pending_pairing = self.pending_pairing.clone();
 
         let body = match section {
             NavSection::Overview => {
@@ -254,6 +259,13 @@ impl Render for SyncroApp {
                             cx.notify();
                         },
                         |app, window, cx| app.send_action(IpcRequest::ReleaseControl, window, cx),
+                    ))
+                    .child(render_pairing_prompt(
+                        pending_pairing.as_ref(),
+                        cx,
+                        |app, peer_id, accept, window, cx| {
+                            app.respond_pairing(peer_id, accept, window, cx);
+                        },
                     ))
                     .child(render_feedback_banner(feedback.as_ref(), cx, |app, cx| {
                         app.feedback = None;

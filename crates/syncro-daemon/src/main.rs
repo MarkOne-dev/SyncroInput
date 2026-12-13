@@ -13,16 +13,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use input_loop::{LocalInputEvent, spawn_input_capture};
 use ipc_server::{DaemonState, SessionCommand, bind_ipc_socket, handle_ipc_client};
 use session::run_session;
 use syncro_config::{AppConfig, default_config_dir, default_config_path, load_from_file, save_to_file};
 use syncro_core::ControlState;
-use syncro_crypto::{IdentityKeypair, KnownPeers};
-use syncro_ipc::default_socket_path;
-use syncro_net::{NearbyPeerRegistry, accept_handshake, initiate_handshake};
+use syncro_crypto::{IdentityKeypair, KnownPeers, derive_sas_code};
+use syncro_ipc::{PendingPairingInfo, default_socket_path};
+use syncro_net::{NearbyPeerRegistry, NetError, accept_handshake, initiate_handshake};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::sleep;
@@ -128,6 +128,7 @@ async fn run() -> Result<(), String> {
         connected_peer: None,
         discoverable: true,
         nearby_peers: NearbyPeerRegistry::new(),
+        pending_pairing: None,
         command_tx: cmd_tx,
         config_changed_tx,
     }));
@@ -204,6 +205,14 @@ async fn run() -> Result<(), String> {
                                 persist_peers(&state, known_peers).await;
                                 Some(session)
                             }
+                            Err(NetError::UntrustedPeer {
+                                peer_id,
+                                public_key,
+                                ..
+                            }) => {
+                                record_pending_pairing(&state, peer_id, public_key, addr.to_string()).await;
+                                None
+                            }
                             Err(err) => {
                                 eprintln!("rejected peer from {addr}: {err}");
                                 None
@@ -270,6 +279,30 @@ async fn snapshot_handshake_params(
     )
 }
 
+async fn record_pending_pairing(
+    state: &Arc<Mutex<DaemonState>>,
+    peer_id: String,
+    public_key: [u8; 32],
+    address: String,
+) {
+    let mut guard = state.lock().await;
+    let sas_code = derive_sas_code(&guard.identity.public_key_bytes(), &public_key);
+    let public_key_hex = public_key
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    println!("pairing confirmation required for '{peer_id}' (SAS: {sas_code})");
+    guard.pending_pairing = Some((
+        PendingPairingInfo {
+            peer_id,
+            public_key_hex,
+            sas_code,
+            address,
+        },
+        Instant::now(),
+    ));
+}
+
 async fn persist_peers(state: &Arc<Mutex<DaemonState>>, known_peers: KnownPeers) {
     let mut guard = state.lock().await;
     guard.known_peers = known_peers;
@@ -307,6 +340,13 @@ async fn try_connect_configured_peer(
             Ok(session) => {
                 persist_peers(state, known_peers).await;
                 return Some(session);
+            }
+            Err(NetError::UntrustedPeer {
+                peer_id,
+                public_key,
+                ..
+            }) => {
+                record_pending_pairing(state, peer_id, public_key, addr).await;
             }
             Err(err) => {
                 eprintln!("handshake with peer '{}' ({addr}) failed: {err}", peer.name);
