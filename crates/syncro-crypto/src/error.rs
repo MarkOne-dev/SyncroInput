@@ -32,4 +32,7 @@ pub enum CryptoError {
     /// AEAD decryption or authentication tag verification failed.
     #[error("failed to decrypt or authenticate payload")]
     DecryptionFailed,
+    /// OS random number generator failed while creating key material.
+    #[error("failed to obtain OS entropy: {0}")]
+    RandomFailure(String),
 }

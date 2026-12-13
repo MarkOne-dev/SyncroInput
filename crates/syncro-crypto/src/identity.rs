@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::Path;
-use chacha20poly1305::aead::OsRng;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 use crate::error::CryptoError;
@@ -19,10 +18,10 @@ pub struct IdentityKeypair {
 
 impl IdentityKeypair {
     /// Generates a new random Ed25519 identity keypair using the OS CSPRNG.
-    pub fn generate() -> Self {
-        let mut rng = OsRng;
-        let signing_key = SigningKey::generate(&mut rng);
-        Self { signing_key }
+    pub fn generate() -> Result<Self, CryptoError> {
+        let mut seed = [0u8; KEY_LEN];
+        getrandom::fill(&mut seed).map_err(|err| CryptoError::RandomFailure(err.to_string()))?;
+        Ok(Self::from_seed(seed))
     }
 
     /// Reconstructs an identity keypair from a raw 32-byte secret seed.
@@ -107,7 +106,7 @@ impl IdentityKeypair {
         if path.exists() {
             Self::load_from_file(path)
         } else {
-            let keypair = Self::generate();
+            let keypair = Self::generate()?;
             keypair.save_to_file(path)?;
             Ok(keypair)
         }

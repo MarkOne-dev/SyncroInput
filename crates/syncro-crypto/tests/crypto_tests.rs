@@ -19,7 +19,7 @@ fn unique_temp_path(label: &str) -> std::path::PathBuf {
 
 #[test]
 fn identity_sign_and_verify_round_trip() {
-    let identity = IdentityKeypair::generate();
+    let identity = IdentityKeypair::generate().expect("identity generation should succeed");
     let payload = b"syncroinput handshake challenge";
     let signature = identity.sign(payload);
 
@@ -56,8 +56,8 @@ fn identity_load_or_generate_persists_same_key() {
 
 #[test]
 fn known_peers_reports_unknown_trusted_and_mismatch() {
-    let alice = IdentityKeypair::generate();
-    let mallory = IdentityKeypair::generate();
+    let alice = IdentityKeypair::generate().expect("alice identity generation should succeed");
+    let mallory = IdentityKeypair::generate().expect("mallory identity generation should succeed");
     let mut store = KnownPeers::new();
 
     assert_eq!(
@@ -85,7 +85,9 @@ fn known_peers_reports_unknown_trusted_and_mismatch() {
 #[test]
 fn known_peers_save_and_load_round_trip() {
     let path = unique_temp_path("known-peers");
-    let peer_key = IdentityKeypair::generate().public_key_bytes();
+    let peer_key = IdentityKeypair::generate()
+        .expect("peer identity generation should succeed")
+        .public_key_bytes();
     let mut store = KnownPeers::new();
     store.trust("workstation-b", peer_key);
 
@@ -100,8 +102,8 @@ fn known_peers_save_and_load_round_trip() {
 
 #[test]
 fn session_cipher_encrypts_and_authenticates_both_directions() {
-    let alice = EphemeralKeypair::generate();
-    let bob = EphemeralKeypair::generate();
+    let alice = EphemeralKeypair::generate().expect("alice ephemeral generation should succeed");
+    let bob = EphemeralKeypair::generate().expect("bob ephemeral generation should succeed");
     let alice_pub = alice.public_key_bytes();
     let bob_pub = bob.public_key_bytes();
 
