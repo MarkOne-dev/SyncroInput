@@ -4,7 +4,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 use syncro_crypto::{
     AEAD_TAG_LEN, ChannelTag, CryptoError, EphemeralKeypair, IdentityKeypair, KnownPeers,
-    TrustStatus, fingerprint_sha256,
+    TrustStatus, derive_sas_code, fingerprint_sha256,
 };
 
 fn unique_temp_path(label: &str) -> std::path::PathBuf {
@@ -130,4 +130,18 @@ fn session_cipher_encrypts_and_authenticates_both_directions() {
         .decrypt(ChannelTag::UdpInitiatorToResponder, 43, &ciphertext)
         .expect_err("wrong sequence must fail authentication");
     assert!(matches!(wrong_seq, CryptoError::DecryptionFailed));
+}
+
+#[test]
+fn derive_sas_code_is_symmetric_and_six_digits() {
+    let alice = IdentityKeypair::generate().expect("alice identity").public_key_bytes();
+    let bob = IdentityKeypair::generate().expect("bob identity").public_key_bytes();
+
+    let code_ab = derive_sas_code(&alice, &bob);
+    let code_ba = derive_sas_code(&bob, &alice);
+
+    assert_eq!(code_ab, code_ba);
+    assert_eq!(code_ab.len(), 7);
+    assert_eq!(&code_ab[3..4], " ");
+    assert!(code_ab.chars().all(|c| c.is_ascii_digit() || c == ' '));
 }

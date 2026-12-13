@@ -1,6 +1,6 @@
 use gpui_kit::{Context, Window};
 use syncro_config::AppConfig;
-use syncro_ipc::{IpcRequest, IpcResponse};
+use syncro_ipc::{IpcRequest, IpcResponse, NearbyPeerInfo};
 
 use crate::app::SyncroApp;
 use crate::ipc_client::{self, DaemonSnapshot};
@@ -200,7 +200,39 @@ impl SyncroApp {
         self.input_form.apply_config(&snapshot.config, window, cx);
         self.network_form.apply_config(&snapshot.config, window, cx);
         self.trusted_peers = snapshot.trusted_peers;
+        self.nearby_peers = snapshot.nearby_peers;
+        self.discoverable = snapshot.discoverable;
         self.config = snapshot.config;
+    }
+
+    /// Adds a peer discovered on the LAN radar with a single click and triggers connection.
+    pub fn pair_nearby_peer(
+        &mut self,
+        peer: NearbyPeerInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut updated = self.config.clone();
+        if !updated.peers.iter().any(|existing| existing.name == peer.node_name) {
+            updated.peers.push(syncro_config::PeerConfig {
+                name: peer.node_name.clone(),
+                address: peer.address,
+                tcp_port: peer.tcp_port,
+            });
+        }
+        self.send_action(
+            IpcRequest::SaveConfig {
+                config: Box::new(updated),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Toggles whether this node broadcasts itself on the LAN multicast radar.
+    pub fn set_discoverable(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.discoverable = enabled;
+        self.send_action(IpcRequest::SetDiscoverable { enabled }, window, cx);
     }
 
     /// Ensures default config exists cleanly on startup before async fetch completes.

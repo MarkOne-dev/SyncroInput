@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use syncro_config::AppConfig;
-use syncro_ipc::{IpcRequest, IpcResponse, decode_line, encode_line};
+use syncro_ipc::{IpcRequest, IpcResponse, NearbyPeerInfo, decode_line, encode_line};
 
 const IPC_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -48,6 +48,10 @@ pub struct DaemonSnapshot {
     pub config: AppConfig,
     /// Trusted peer entries from `known_peers`.
     pub trusted_peers: Vec<String>,
+    /// Peers currently visible on the LAN multicast radar.
+    pub nearby_peers: Vec<NearbyPeerInfo>,
+    /// Whether this node is currently discoverable on the LAN radar.
+    pub discoverable: bool,
 }
 
 /// Fetches status, configuration, and trusted peers from `syncrod`.
@@ -63,9 +67,16 @@ pub fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot, String> {
         IpcResponse::Error { message } => return Err(message),
         other => return Err(format!("Unexpected peers response: {other:?}")),
     };
+    let (nearby_peers, discoverable) = match send_request(socket_path, &IpcRequest::ListNearbyPeers)? {
+        IpcResponse::NearbyPeers { peers, discoverable } => (peers, discoverable),
+        IpcResponse::Error { message } => return Err(message),
+        other => return Err(format!("Unexpected nearby peers response: {other:?}")),
+    };
     Ok(DaemonSnapshot {
         status,
         config,
         trusted_peers,
+        nearby_peers,
+        discoverable,
     })
 }

@@ -1,7 +1,12 @@
 //! Integration tests for `syncro-net` TOFU handshake, encrypted TCP, and AEAD UDP channels.
 
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
 use syncro_crypto::{IdentityKeypair, KnownPeers};
-use syncro_net::{NetError, accept_handshake, initiate_handshake};
+use syncro_net::{
+    DiscoveryBeacon, NearbyPeerRegistry, NetError, accept_handshake, initiate_handshake,
+};
 use syncro_protocol::{InputEvent, KeyState, Message};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
@@ -143,4 +148,27 @@ async fn handshake_rejects_peer_key_mismatch() {
 
     let server_res = server_task.await.expect("server task should join");
     assert!(matches!(server_res, Err(NetError::KeyMismatch { .. })));
+}
+
+#[test]
+fn discovery_beacon_round_trip_and_registry_expiry() {
+    let beacon = DiscoveryBeacon {
+        node_name: "fedora-laptop".to_owned(),
+        tcp_port: 24800,
+        fingerprint_prefix: "a1b2c3d4e5f6".to_owned(),
+    };
+    let encoded = beacon.encode();
+    let decoded = DiscoveryBeacon::decode(&encoded).expect("beacon should decode");
+    assert_eq!(decoded, beacon);
+
+    let mut registry = NearbyPeerRegistry::new();
+    let t0 = Instant::now();
+    registry.upsert(decoded, IpAddr::from([192, 168, 1, 42]), t0);
+    assert_eq!(registry.snapshot().len(), 1);
+
+    registry.prune_expired(t0 + Duration::from_secs(5), Duration::from_secs(10));
+    assert_eq!(registry.snapshot().len(), 1);
+
+    registry.prune_expired(t0 + Duration::from_secs(15), Duration::from_secs(10));
+    assert!(registry.snapshot().is_empty());
 }
