@@ -16,6 +16,7 @@ pub struct OverviewProps<'a> {
     pub connected_peer: Option<&'a str>,
     pub daemon_online: bool,
     pub discoverable: bool,
+    pub scan_phase: f32,
     pub nearby_peers: &'a [NearbyPeerInfo],
 }
 
@@ -56,6 +57,7 @@ pub fn render_overview<T: 'static>(
             props.node_name,
             props.nearby_peers,
             props.discoverable,
+            props.scan_phase,
             cx,
             callbacks.on_toggle_discoverable,
             callbacks.on_pair_nearby,
