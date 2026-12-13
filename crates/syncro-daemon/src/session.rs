@@ -1,0 +1,221 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use syncro_core::{Action, ControlState, SessionStateMachine, StateEvent};
+use syncro_input::VirtualInputDevice;
+use syncro_net::EstablishedSession;
+use syncro_protocol::Message;
+use tokio::net::UdpSocket;
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::time::interval;
+
+use crate::input_loop::LocalInputEvent;
+use crate::ipc_server::{DaemonState, SessionCommand};
+
+/// Runs the bidirectional encrypted KVM loop for one authenticated peer session.
+///
+/// Always releases any local `EVIOCGRAB` and synthesizes releases for stuck
+/// remote virtual keys before returning.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_session(
+    mut session: EstablishedSession,
+    udp_socket: UdpSocket,
+    state: Arc<Mutex<DaemonState>>,
+    local_input_rx: &mut mpsc::Receiver<LocalInputEvent>,
+    cmd_rx: &mut mpsc::Receiver<SessionCommand>,
+    grab_tx: &watch::Sender<bool>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) {
+    let (heartbeat_interval, heartbeat_timeout, switch_cooldown) = {
+        let guard = state.lock().await;
+        (
+            Duration::from_millis(guard.config.network.heartbeat_interval_ms),
+            Duration::from_millis(guard.config.network.heartbeat_timeout_ms),
+            Duration::from_millis(guard.config.input.switch_cooldown_ms),
+        )
+    };
+
+    let peer_name = session.peer.node_name.clone();
+    {
+        let mut guard = state.lock().await;
+        guard.connected_peer = Some(peer_name.clone());
+        guard.control_state = ControlState::Idle;
+    }
+
+    let mut udp = session.attach_udp_socket(udp_socket);
+    let mut virtual_dev = match VirtualInputDevice::create() {
+        Ok(dev) => Some(dev),
+        Err(err) => {
+            eprintln!("virtual uinput device unavailable (injection disabled): {err}");
+            None
+        }
+    };
+
+    let mut sm = SessionStateMachine::new(switch_cooldown, heartbeat_timeout);
+    let started_at = Instant::now();
+    let mut heartbeat_tick = interval(heartbeat_interval);
+    heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    println!("session active with peer '{peer_name}' (udp={})", udp.remote_addr());
+
+    loop {
+        tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    let _ = session.tcp.send(&Message::Disconnect {
+                        reason: "daemon shutting down".to_owned(),
+                    }).await;
+                    break;
+                }
+            }
+            _ = heartbeat_tick.tick() => {
+                let now = started_at.elapsed();
+                let ts_ms = now.as_millis() as u64;
+                if let Err(err) = session.tcp.send(&Message::Heartbeat { timestamp_ms: ts_ms }).await {
+                    eprintln!("heartbeat send failed for '{peer_name}': {err}");
+                    break;
+                }
+                let actions = sm.check_heartbeat(now);
+                execute_actions(
+                    actions,
+                    &mut session,
+                    &mut virtual_dev,
+                    grab_tx,
+                    &state,
+                    sm.state(),
+                ).await;
+            }
+            Some(local_ev) = local_input_rx.recv() => {
+                let now = started_at.elapsed();
+                match local_ev {
+                    LocalInputEvent::PanicHotkey => {
+                        let actions = sm.handle(StateEvent::PanicHotkey, now);
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                    }
+                    LocalInputEvent::SwitchHotkey => {
+                        let actions = sm.handle(StateEvent::LocalSwitchHotkey, now);
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                    }
+                    LocalInputEvent::Hardware(event) => {
+                        if sm.state() == ControlState::Sending {
+                            let res = if event.is_unreliable_eligible() {
+                                udp.send_motion(event).await.map(|_| ())
+                            } else {
+                                session.tcp.send(&Message::Input(event)).await.map(|_| ())
+                            };
+                            if let Err(err) = res {
+                                eprintln!("failed forwarding input to '{peer_name}': {err}");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Some(cmd) = cmd_rx.recv() => {
+                let now = started_at.elapsed();
+                let event = match cmd {
+                    SessionCommand::SwitchControl => StateEvent::LocalSwitchHotkey,
+                    SessionCommand::ReleaseControl => StateEvent::PanicHotkey,
+                };
+                let actions = sm.handle(event, now);
+                execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+            }
+            tcp_res = session.tcp.recv() => {
+                let now = started_at.elapsed();
+                let Ok((_, message)) = tcp_res else {
+                    println!("peer '{peer_name}' disconnected");
+                    break;
+                };
+                match message {
+                    Message::Heartbeat { timestamp_ms } => {
+                        sm.handle(StateEvent::HeartbeatReceived, now);
+                        let _ = session.tcp.send(&Message::HeartbeatAck { timestamp_ms }).await;
+                    }
+                    Message::HeartbeatAck { .. } => {
+                        sm.handle(StateEvent::HeartbeatReceived, now);
+                    }
+                    Message::SwitchRequest => {
+                        let actions = sm.handle(StateEvent::RemoteSwitchRequest, now);
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                    }
+                    Message::SwitchAck => {
+                        let actions = sm.handle(StateEvent::RemoteSwitchAck, now);
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                    }
+                    Message::ReleaseControl => {
+                        let actions = sm.handle(StateEvent::RemoteRelease, now);
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                    }
+                    Message::Input(event) => {
+                        if sm.state() == ControlState::Receiving
+                            && let Some(dev) = virtual_dev.as_mut()
+                            && let Err(err) = dev.inject(event)
+                        {
+                            eprintln!("failed injecting TCP input event: {err}");
+                        }
+                    }
+                    Message::Disconnect { reason } => {
+                        println!("peer '{peer_name}' disconnected: {reason}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            udp_res = udp.recv_motion() => {
+                if let Ok((_, event)) = udp_res
+                    && sm.state() == ControlState::Receiving
+                    && let Some(dev) = virtual_dev.as_mut()
+                    && let Err(err) = dev.inject(event)
+                {
+                    eprintln!("failed injecting UDP motion event: {err}");
+                }
+            }
+        }
+    }
+
+    // Failsafe cleanup on session exit.
+    let _ = sm.handle(StateEvent::Disconnected, started_at.elapsed());
+    let _ = grab_tx.send(false);
+    if let Some(dev) = virtual_dev.as_mut() {
+        let _ = dev.release_all();
+    }
+    let mut guard = state.lock().await;
+    guard.connected_peer = None;
+    guard.control_state = ControlState::Idle;
+    println!("session closed with peer '{peer_name}'");
+}
+
+async fn execute_actions(
+    actions: Vec<Action>,
+    session: &mut EstablishedSession,
+    virtual_dev: &mut Option<VirtualInputDevice>,
+    grab_tx: &watch::Sender<bool>,
+    state: &Arc<Mutex<DaemonState>>,
+    new_state: ControlState,
+) {
+    for action in actions {
+        match action {
+            Action::GrabLocalInput => {
+                let _ = grab_tx.send(true);
+            }
+            Action::UngrabLocalInput => {
+                let _ = grab_tx.send(false);
+            }
+            Action::ReleaseAllRemoteKeys => {
+                if let Some(dev) = virtual_dev.as_mut() {
+                    let _ = dev.release_all();
+                }
+            }
+            Action::SendSwitchRequest => {
+                let _ = session.tcp.send(&Message::SwitchRequest).await;
+            }
+            Action::SendSwitchAck => {
+                let _ = session.tcp.send(&Message::SwitchAck).await;
+            }
+            Action::SendReleaseControl => {
+                let _ = session.tcp.send(&Message::ReleaseControl).await;
+            }
+        }
+    }
+    state.lock().await.control_state = new_state;
+}
