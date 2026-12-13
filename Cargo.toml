@@ -9,6 +9,7 @@ members = [
     "crates/syncro-core",
     "crates/syncro-ipc",
     "crates/syncro-daemon",
+    "crates/syncro-gui",
 ]
 
 [workspace.package]

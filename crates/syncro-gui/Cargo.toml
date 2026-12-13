@@ -1,0 +1,17 @@
+[package]
+name = "syncro-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "syncro-gui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.13.0"
+syncro-config = { path = "../syncro-config" }
+syncro-ipc = { path = "../syncro-ipc" }
+
+[lints]
+workspace = true
