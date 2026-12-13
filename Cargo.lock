@@ -6714,6 +6714,7 @@ dependencies = [
  "syncro-input",
  "syncro-ipc",
  "syncro-net",
+ "syncro-protocol",
  "tokio",
 ]
 
