@@ -159,6 +159,7 @@ pub async fn run_tray(
         }
     };
 
+    let mut last_snapshot = (control_state, connected_peer, discoverable);
     let mut refresh_tick = interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -168,7 +169,7 @@ pub async fn run_tray(
                 }
             }
             _ = refresh_tick.tick() => {
-                let (control_state, connected_peer, discoverable) = {
+                let snapshot = {
                     let guard = state.lock().await;
                     (
                         guard.control_state,
@@ -176,7 +177,13 @@ pub async fn run_tray(
                         guard.discoverable,
                     )
                 };
-                let next_status = format_status_line(control_state, connected_peer.as_deref());
+                if snapshot == last_snapshot {
+                    continue;
+                }
+                let next_status = format_status_line(snapshot.0, snapshot.1.as_deref());
+                let control_state = snapshot.0;
+                let discoverable = snapshot.2;
+                last_snapshot = snapshot;
                 let _ = handle.update(move |tray| {
                     tray.status_line = next_status;
                     tray.control_state = control_state;
@@ -207,6 +214,16 @@ fn format_status_line(control_state: ControlState, connected_peer: Option<&str>)
 }
 
 fn launch_gui() {
+    let already_running = Command::new("pgrep")
+        .args(["-x", "syncro-gui"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if already_running {
+        return;
+    }
+
     let _ = Command::new("syncro-gui")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
