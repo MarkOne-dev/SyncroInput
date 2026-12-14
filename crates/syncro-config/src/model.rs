@@ -181,7 +181,7 @@ impl Default for InputConfig {
         Self {
             switch_hotkey: DEFAULT_SWITCH_HOTKEY.to_owned(),
             panic_hotkey: DEFAULT_PANIC_HOTKEY.to_owned(),
-            switch_cooldown_ms: 250,
+            switch_cooldown_ms: 80,
             edge_switch_enabled: true,
         }
     }

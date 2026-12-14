@@ -163,7 +163,7 @@ pub async fn run_session(
     let mut sm = SessionStateMachine::new(switch_cooldown, heartbeat_timeout);
     let started_at = Instant::now();
     // Grace window after entering Receiving prevents immediate edge bounce-back.
-    let receiving_grace = Duration::from_millis(150);
+    let receiving_grace = Duration::from_millis(80);
     let mut receiving_entered_at: Option<Duration> = None;
     let mut heartbeat_tick = interval(heartbeat_interval);
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -328,6 +328,10 @@ pub async fn run_session(
                     {
                         let actions = sm.handle(StateEvent::LocalSwitchHotkey, now);
                         execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                        if sm.state() == ControlState::Sending {
+                            // Flush the very first motion event immediately on switch.
+                            last_motion_sent_at = Instant::now() - motion_flush_interval;
+                        }
                     } else if sm.state() == ControlState::Receiving
                         && wl_edge == return_edge
                         && receiving_entered_at.is_none_or(|t| now.saturating_sub(t) >= receiving_grace)
