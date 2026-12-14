@@ -35,6 +35,7 @@ pub struct DaemonState {
     pub known_peers_path: PathBuf,
     pub control_state: ControlState,
     pub connected_peer: Option<String>,
+    pub last_error: Option<String>,
     pub discoverable: bool,
     pub nearby_peers: NearbyPeerRegistry,
     pub pending_pairing: Option<(PendingPairingInfo, Instant)>,
@@ -59,6 +60,7 @@ impl DaemonState {
             tcp_port: self.config.network.tcp_port,
             udp_port: self.config.network.udp_port,
             identity_fingerprint: self.identity.fingerprint(),
+            last_error: self.last_error.clone(),
         }
     }
 }

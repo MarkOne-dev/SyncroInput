@@ -205,6 +205,7 @@ impl SyncroApp {
             state,
             connected_peer,
             identity_fingerprint,
+            last_error,
             ..
         } = snapshot.status
         {
@@ -213,12 +214,14 @@ impl SyncroApp {
             self.control_state = state;
             self.connected_peer = connected_peer.clone();
             self.identity_fingerprint = identity_fingerprint;
-            if let Some(peer) = connected_peer
-                && previous_peer.as_deref() != Some(peer.as_str())
-            {
-                self.feedback = Some(Feedback::Info(
-                    format!("Connected to {peer} — encrypted session active.").into(),
-                ));
+            if let Some(peer) = connected_peer {
+                if previous_peer.as_deref() != Some(peer.as_str()) {
+                    self.feedback = Some(Feedback::Info(
+                        format!("Connected to {peer} — encrypted session active.").into(),
+                    ));
+                }
+            } else if let Some(err) = last_error {
+                self.feedback = Some(Feedback::Error(err.into()));
             }
         }
 

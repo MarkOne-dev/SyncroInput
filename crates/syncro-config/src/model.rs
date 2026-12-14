@@ -353,8 +353,15 @@ fn default_tcp_port() -> u16 {
 }
 
 fn default_node_name() -> String {
+    if let Ok(hostname) = std::fs::read_to_string("/etc/hostname") {
+        let trimmed = hostname.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
     std::env::var("HOSTNAME")
         .ok()
-        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "syncro-node".to_owned())
 }
