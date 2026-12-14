@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex;
 use syncro_crypto::{AEAD_TAG_LEN, ChannelTag, SessionCipher};
 use syncro_protocol::InputEvent;
 use tokio::net::UdpSocket;
@@ -15,6 +16,56 @@ const UDP_RECV_BUF_LEN: usize = 256;
 ///
 /// Each datagram uses the layout `[sequence: u64 BE][AEAD ciphertext]`, allowing
 /// packets to be decrypted independently even when delivered out of order.
+/// 64-packet sliding window tracking authenticated UDP sequence numbers to reject replays.
+#[derive(Debug, Default)]
+struct ReplayWindow {
+    max_seq: u64,
+    bitmap: u64,
+}
+
+impl ReplayWindow {
+    /// Returns `true` if `seq` has not been seen and is within the acceptable window.
+    fn check(&self, seq: u64) -> bool {
+        if seq == 0 {
+            return false;
+        }
+        if seq > self.max_seq {
+            return true;
+        }
+        let delta = self.max_seq - seq;
+        if delta >= 64 {
+            return false;
+        }
+        (self.bitmap & (1u64 << delta)) == 0
+    }
+
+    /// Marks an already-authenticated `seq` as received.
+    fn record(&mut self, seq: u64) {
+        if seq == 0 {
+            return;
+        }
+        if seq > self.max_seq {
+            let shift = seq - self.max_seq;
+            self.bitmap = if shift >= 64 {
+                1
+            } else {
+                (self.bitmap << shift) | 1
+            };
+            self.max_seq = seq;
+        } else {
+            let delta = self.max_seq - seq;
+            if delta < 64 {
+                self.bitmap |= 1u64 << delta;
+            }
+        }
+    }
+}
+
+/// Low-latency UDP channel carrying AEAD-encrypted relative pointer motion events.
+///
+/// Each datagram uses the layout `[sequence: u64 BE][AEAD ciphertext]`, allowing
+/// packets to be decrypted independently even when delivered out of order, while
+/// a 64-packet sliding window rejects replayed or stale datagrams.
 pub struct EncryptedUdpChannel {
     socket: UdpSocket,
     remote_addr: SocketAddr,
@@ -22,6 +73,7 @@ pub struct EncryptedUdpChannel {
     send_channel: ChannelTag,
     recv_channel: ChannelTag,
     next_send_seq: u64,
+    replay_window: Mutex<ReplayWindow>,
 }
 
 impl EncryptedUdpChannel {
@@ -40,6 +92,7 @@ impl EncryptedUdpChannel {
             send_channel,
             recv_channel,
             next_send_seq: 1,
+            replay_window: Mutex::new(ReplayWindow::default()),
         }
     }
 
@@ -113,6 +166,18 @@ impl EncryptedUdpChannel {
         seq_bytes.copy_from_slice(&bytes[..UDP_SEQUENCE_LEN]);
         let seq = u64::from_be_bytes(seq_bytes);
 
+        {
+            let guard = self
+                .replay_window
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.check(seq) {
+                return Err(NetError::ReplayDetected { seq });
+            }
+        }
+
+        // Decrypt and authenticate before advancing the replay window so forged
+        // packets with huge sequence numbers cannot DoS legitimate traffic.
         let plaintext = self
             .cipher
             .decrypt(self.recv_channel, seq, &bytes[UDP_SEQUENCE_LEN..])?;
@@ -120,6 +185,40 @@ impl EncryptedUdpChannel {
         if !event.is_unreliable_eligible() {
             return Err(NetError::UnexpectedUdpEvent);
         }
+
+        {
+            let mut guard = self
+                .replay_window
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.record(seq);
+        }
         Ok((seq, event))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_window_allows_out_of_order_and_rejects_duplicates_or_stale() {
+        let mut w = ReplayWindow::default();
+        assert!(!w.check(0));
+        assert!(w.check(1));
+        w.record(1);
+        assert!(!w.check(1));
+
+        assert!(w.check(10));
+        w.record(10);
+        // Out-of-order within window is still accepted once.
+        assert!(w.check(5));
+        w.record(5);
+        assert!(!w.check(5));
+
+        // Advance well beyond window size (64).
+        w.record(100);
+        assert!(!w.check(36));
+        assert!(w.check(37));
     }
 }

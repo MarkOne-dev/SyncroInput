@@ -50,6 +50,12 @@ pub enum NetError {
         /// Actual datagram length.
         actual: usize,
     },
+    /// Received UDP datagram carried a duplicate or stale sequence number.
+    #[error("replayed or stale UDP datagram (sequence {seq})")]
+    ReplayDetected {
+        /// Rejected sequence number.
+        seq: u64,
+    },
     /// Remote peer closed the TCP stream cleanly.
     #[error("connection closed by peer")]
     ConnectionClosed,

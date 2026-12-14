@@ -13,7 +13,9 @@ mod session;
 mod tray;
 mod wayland_edge;
 
+use std::collections::HashMap;
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -182,6 +184,7 @@ async fn run() -> Result<(), String> {
     });
 
     // Main connection loop: accepts inbound peers or dials configured outbound peers.
+    let mut inbound_rate_limiter: HashMap<IpAddr, (u32, Instant)> = HashMap::new();
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -211,6 +214,10 @@ async fn run() -> Result<(), String> {
             accepted = tcp_listener.accept() => {
                 match accepted {
                     Ok((stream, addr)) => {
+                        if !allow_inbound_attempt(&mut inbound_rate_limiter, addr.ip()) {
+                            eprintln!("rate-limited inbound connection from {addr}");
+                            None
+                        } else {
                         let (node_name, identity, mut known_peers, auto_trust) = snapshot_handshake_params(&state).await;
                         match tokio::time::timeout(
                             Duration::from_secs(3),
@@ -238,6 +245,7 @@ async fn run() -> Result<(), String> {
                                 eprintln!("inbound handshake from {addr} timed out");
                                 None
                             }
+                        }
                         }
                     }
                     Err(err) => {
@@ -302,6 +310,21 @@ async fn snapshot_handshake_params(
     )
 }
 
+fn allow_inbound_attempt(limiter: &mut HashMap<IpAddr, (u32, Instant)>, ip: IpAddr) -> bool {
+    const WINDOW: Duration = Duration::from_secs(10);
+    const MAX_ATTEMPTS_PER_WINDOW: u32 = 10;
+
+    let now = Instant::now();
+    limiter.retain(|_, (_, since)| now.duration_since(*since) < WINDOW);
+
+    let entry = limiter.entry(ip).or_insert((0, now));
+    if entry.0 >= MAX_ATTEMPTS_PER_WINDOW {
+        return false;
+    }
+    entry.0 += 1;
+    true
+}
+
 async fn record_pending_pairing(
     state: &Arc<Mutex<DaemonState>>,
     peer_id: String,
@@ -309,6 +332,13 @@ async fn record_pending_pairing(
     address: String,
 ) {
     let mut guard = state.lock().await;
+    if let Some((existing, created_at)) = guard.pending_pairing.as_ref()
+        && created_at.elapsed() < ipc_server::PAIRING_TTL
+        && existing.peer_id != peer_id
+    {
+        // Do not let another peer overwrite an active pairing confirmation prompt.
+        return;
+    }
     let sas_code = derive_sas_code(&guard.identity.public_key_bytes(), &public_key);
     let public_key_hex = public_key
         .iter()
