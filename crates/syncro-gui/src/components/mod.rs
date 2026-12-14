@@ -7,7 +7,7 @@ mod screen_layout;
 mod sidebar;
 
 pub use card::card_container;
-pub use feedback_banner::render_feedback_banner;
+pub use feedback_banner::{render_feedback_banner, render_update_banner};
 pub use header::{HeaderProps, render_header};
 pub use pairing_dialog::render_pairing_prompt;
 pub use radar::render_radar;

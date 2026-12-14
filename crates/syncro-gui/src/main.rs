@@ -6,6 +6,7 @@ mod components;
 mod config_form;
 mod ipc_client;
 mod types;
+mod updater;
 mod views;
 
 use app::SyncroApp;

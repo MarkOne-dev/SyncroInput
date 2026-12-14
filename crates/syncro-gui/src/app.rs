@@ -11,8 +11,10 @@ use syncro_ipc::{IpcRequest, NearbyPeerInfo, PendingPairingInfo, default_socket_
 
 use crate::components::{
     HeaderProps, render_feedback_banner, render_header, render_pairing_prompt, render_sidebar,
+    render_update_banner,
 };
 use crate::types::{Feedback, NavSection};
+use crate::updater::{UpdateInfo, check_for_update, open_release_url};
 use crate::views::{
     InputSettingsState, NetworkSettingsState, OverviewCallbacks, OverviewProps, PeersCallbacks,
     PeersFormState, PeersViewProps, render_input_settings, render_network_settings,
@@ -36,6 +38,7 @@ pub struct SyncroApp {
     pub(crate) nearby_peers: Vec<NearbyPeerInfo>,
     pub(crate) discoverable: bool,
     pub(crate) pending_pairing: Option<PendingPairingInfo>,
+    pub(crate) available_update: Option<UpdateInfo>,
     pub(crate) radar_phase: f32,
     pub(crate) show_radar_when_connected: bool,
     pub(crate) show_manual_peer_setup: bool,
@@ -64,6 +67,7 @@ impl SyncroApp {
             nearby_peers: Vec::new(),
             discoverable: true,
             pending_pairing: None,
+            available_update: None,
             radar_phase: 0.0,
             show_radar_when_connected: false,
             show_manual_peer_setup: false,
@@ -75,9 +79,26 @@ impl SyncroApp {
         };
 
         app.refresh(window, cx);
+        app.start_update_check(window, cx);
         app.start_radar_animation(window, cx);
         app.start_auto_refresh(window, cx);
         app
+    }
+
+    fn start_update_check(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                check_for_update()
+            })
+            .await;
+            if let Some(update) = result {
+                let _ = this.update_in(cx, |app, _, cx| {
+                    app.available_update = Some(update);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn start_auto_refresh(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,6 +334,17 @@ impl Render for SyncroApp {
                         cx,
                         |app, peer_id, accept, window, cx| {
                             app.respond_pairing(peer_id, accept, window, cx);
+                        },
+                    ))
+                    .child(render_update_banner(
+                        self.available_update.as_ref(),
+                        cx,
+                        |_, url, _| {
+                            open_release_url(&url);
+                        },
+                        |app, cx| {
+                            app.available_update = None;
+                            cx.notify();
                         },
                     ))
                     .child(render_feedback_banner(feedback.as_ref(), cx, |app, cx| {

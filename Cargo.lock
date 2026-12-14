@@ -6708,7 +6708,7 @@ dependencies = [
 
 [[package]]
 name = "syncro-config"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -6717,14 +6717,14 @@ dependencies = [
 
 [[package]]
 name = "syncro-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "syncro-crypto"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -6736,7 +6736,7 @@ dependencies = [
 
 [[package]]
 name = "syncro-daemon"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ksni",
  "syncro-config",
@@ -6751,16 +6751,17 @@ dependencies = [
 
 [[package]]
 name = "syncro-gui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "gpui-kit",
+ "serde_json",
  "syncro-config",
  "syncro-ipc",
 ]
 
 [[package]]
 name = "syncro-input"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "evdev",
  "syncro-protocol",
@@ -6769,7 +6770,7 @@ dependencies = [
 
 [[package]]
 name = "syncro-ipc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6779,7 +6780,7 @@ dependencies = [
 
 [[package]]
 name = "syncro-net"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "syncro-crypto",
  "syncro-protocol",
@@ -6789,7 +6790,7 @@ dependencies = [
 
 [[package]]
 name = "syncro-protocol"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "synstructure"
