@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit = "0.13.0"
+serde_json.workspace = true
 syncro-config = { path = "../syncro-config" }
 syncro-ipc = { path = "../syncro-ipc" }
 
