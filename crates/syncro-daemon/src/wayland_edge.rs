@@ -60,6 +60,7 @@ pub fn spawn_wayland_edge_barrier(
         return None;
     }
 
+    let rt_handle = tokio::runtime::Handle::current();
     let (edge_tx, mut edge_rx) = watch::channel(initial_edge);
     let (hit_tx, hit_rx) = mpsc::channel::<ScreenEdge>(8);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Option<Connection>>();
@@ -107,15 +108,14 @@ pub fn spawn_wayland_edge_barrier(
             let _ = event_queue.roundtrip(&mut state);
             state.rebuild_surface(&qh);
             let _ = conn.flush();
-            let _ = ready_tx.send(Some(conn.clone()));
 
-            // Spawn a tiny watcher that triggers a compositor sync reply whenever edge/shutdown changes.
+            // Spawn a tiny watcher on the Tokio runtime that triggers a compositor sync reply whenever edge/shutdown changes.
             let wake_display = display.clone();
             let wake_qh = qh.clone();
             let wake_conn = conn.clone();
             let mut wake_edge_rx = edge_rx.clone();
             let mut wake_shutdown_rx = shutdown_rx.clone();
-            let wake_task = tokio::spawn(async move {
+            let wake_task = rt_handle.spawn(async move {
                 loop {
                     tokio::select! {
                         res = wake_edge_rx.changed() => {
@@ -135,6 +135,8 @@ pub fn spawn_wayland_edge_barrier(
                     }
                 }
             });
+
+            let _ = ready_tx.send(Some(conn.clone()));
 
             while !*shutdown_rx.borrow() {
                 if edge_rx.has_changed().unwrap_or(false) {
