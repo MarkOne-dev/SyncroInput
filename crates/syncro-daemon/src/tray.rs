@@ -142,20 +142,32 @@ pub async fn run_tray(
         )
     };
 
-    let tray = SyncroTray::from_snapshot(
-        control_state,
-        connected_peer.as_deref(),
-        discoverable,
-        command_tx,
-        Arc::clone(&state),
-        shutdown_tx,
-    );
-
-    let handle = match tray.spawn().await {
-        Ok(handle) => handle,
-        Err(err) => {
-            eprintln!("system tray unavailable: {err}");
-            return;
+    let mut logged_unavailable = false;
+    let handle = loop {
+        let tray = SyncroTray::from_snapshot(
+            control_state,
+            connected_peer.as_deref(),
+            discoverable,
+            command_tx.clone(),
+            Arc::clone(&state),
+            shutdown_tx.clone(),
+        );
+        match tray.spawn().await {
+            Ok(handle) => break handle,
+            Err(err) => {
+                if !logged_unavailable {
+                    eprintln!("system tray not ready yet (retrying every 3s): {err}");
+                    logged_unavailable = true;
+                }
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                }
+            }
         }
     };
 
