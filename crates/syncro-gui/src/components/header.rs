@@ -33,6 +33,8 @@ pub fn render_header<T: 'static>(
     let fg = theme.foreground;
     let muted_fg = theme.muted_foreground;
     let is_active_session = daemon_online && control_state != "idle";
+    let is_connected = daemon_online && connected_peer.is_some();
+    let green = gpui_kit::hsla(142.0 / 360.0, 0.71, 0.45, 1.0);
 
     let status_label = if !daemon_online {
         "Offline".to_owned()
@@ -56,8 +58,24 @@ pub fn render_header<T: 'static>(
         theme.danger
     } else if is_active_session {
         theme.primary
+    } else if is_connected {
+        green
     } else {
         theme.muted_foreground
+    };
+    let pill_border = if is_active_session {
+        theme.primary
+    } else if is_connected {
+        green.opacity(0.6)
+    } else {
+        border
+    };
+    let pill_bg = if is_active_session {
+        theme.primary.opacity(0.10)
+    } else if is_connected {
+        green.opacity(0.12)
+    } else {
+        theme.transparent
     };
 
     let release_btn = if is_active_session {
@@ -112,7 +130,8 @@ pub fn render_header<T: 'static>(
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .border_color(if is_active_session { theme.primary } else { border })
+                        .border_color(pill_border)
+                        .bg(pill_bg)
                         .flex()
                         .items_center()
                         .gap_1p5()

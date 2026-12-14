@@ -18,6 +18,8 @@ syncro-ipc = { path = "../syncro-ipc" }
 syncro-net = { path = "../syncro-net" }
 syncro-protocol = { path = "../syncro-protocol" }
 tokio.workspace = true
+wayland-client.workspace = true
+wayland-protocols-wlr.workspace = true
 
 [lints]
 workspace = true
