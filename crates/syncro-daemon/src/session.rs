@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use syncro_config::{NodeRole, PeerPosition, save_to_file};
 use syncro_core::{
-    Action, ClipboardBackend, ClipboardPayload, ControlState, SessionStateMachine, StateEvent,
+    Action, ClipboardBackend, ClipboardPayload, ControlState, ScreenEdge, SessionStateMachine,
+    StateEvent,
 };
 use syncro_input::VirtualInputDevice;
 use syncro_net::{EstablishedSession, NetError};
@@ -156,6 +157,9 @@ pub async fn run_session(
 
     let mut sm = SessionStateMachine::new(switch_cooldown, heartbeat_timeout);
     let started_at = Instant::now();
+    // Grace window after entering Receiving prevents immediate edge bounce-back.
+    let receiving_grace = Duration::from_millis(150);
+    let mut receiving_entered_at: Option<Duration> = None;
     let mut heartbeat_tick = interval(heartbeat_interval);
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // 250 Hz motion coalescing window reduces Wi-Fi packet storms without dropping distance.
@@ -295,7 +299,10 @@ pub async fn run_session(
                     {
                         let actions = sm.handle(StateEvent::LocalSwitchHotkey, now);
                         execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
-                    } else if sm.state() == ControlState::Receiving && wl_edge == return_edge {
+                    } else if sm.state() == ControlState::Receiving
+                        && wl_edge == return_edge
+                        && receiving_entered_at.is_none_or(|t| now.saturating_sub(t) >= receiving_grace)
+                    {
                         let actions = sm.handle(StateEvent::PanicHotkey, now);
                         execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
                     }
@@ -404,8 +411,18 @@ pub async fn run_session(
                         sm.handle(StateEvent::HeartbeatReceived, now);
                     }
                     Message::SwitchRequest => {
+                        let prev = sm.state();
                         let actions = sm.handle(StateEvent::RemoteSwitchRequest, now);
                         execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                        if prev != ControlState::Receiving && sm.state() == ControlState::Receiving {
+                            receiving_entered_at = Some(now);
+                            // Nudge the virtual pointer inward off the shared edge/corner so the
+                            // barrier never immediately bounces control back to the sender.
+                            if let Some(dev) = virtual_dev.as_mut() {
+                                let (dx, dy) = inward_nudge(return_edge);
+                                let _ = dev.inject(InputEvent::MouseMotion { dx, dy });
+                            }
+                        }
                     }
                     Message::SwitchAck => {
                         let actions = sm.handle(StateEvent::RemoteSwitchAck, now);
@@ -524,6 +541,7 @@ pub async fn run_session(
                         }
                         if !use_wl_barrier
                             && edge_switch_enabled
+                            && receiving_entered_at.is_none_or(|t| started_at.elapsed().saturating_sub(t) >= receiving_grace)
                             && remote_edge_detector.apply_motion_for_edge(total_dx, total_dy, return_edge)
                         {
                             remote_edge_detector.recenter();
@@ -550,6 +568,15 @@ pub async fn run_session(
     guard.connected_peer = None;
     guard.control_state = ControlState::Idle;
     println!("session closed with peer '{peer_name}'");
+}
+
+fn inward_nudge(edge: ScreenEdge) -> (i32, i32) {
+    match edge {
+        ScreenEdge::Left => (48, 0),
+        ScreenEdge::Right => (-48, 0),
+        ScreenEdge::Top => (0, 48),
+        ScreenEdge::Bottom => (0, -48),
+    }
 }
 
 fn find_peer_position(config: &syncro_config::AppConfig, peer_name: &str) -> PeerPosition {
