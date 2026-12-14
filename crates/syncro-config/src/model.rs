@@ -20,8 +20,8 @@ pub const DEFAULT_SWITCH_HOTKEY: &str = "Ctrl+Alt+S";
 /// Default emergency hotkey that unconditionally releases `EVIOCGRAB`.
 pub const DEFAULT_PANIC_HOTKEY: &str = "Ctrl+Alt+Shift+Escape";
 
-/// Default maximum clipboard payload size in bytes (1 MiB).
-pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
+/// Default maximum clipboard payload size in bytes (16 MiB).
+pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Root configuration document for a SyncroInput node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
