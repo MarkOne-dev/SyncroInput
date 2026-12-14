@@ -62,7 +62,7 @@ pub async fn run_session(
         )
     };
     let mut send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
-    let mut return_edge = RelativeEdgeDetector::edge_for_position(peer_position.opposite());
+    let mut return_edge = RelativeEdgeDetector::edge_for_position(peer_position);
     let mut local_edge_detector = RelativeEdgeDetector::default_screen();
     let mut remote_edge_detector = RelativeEdgeDetector::default_screen();
 
@@ -134,6 +134,13 @@ pub async fn run_session(
     let started_at = Instant::now();
     let mut heartbeat_tick = interval(heartbeat_interval);
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // 250 Hz motion coalescing window reduces Wi-Fi packet storms without dropping distance.
+    let motion_flush_interval = Duration::from_millis(4);
+    let mut motion_flush_tick = interval(motion_flush_interval);
+    motion_flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut pending_out_dx: i32 = 0;
+    let mut pending_out_dy: i32 = 0;
+    let mut last_motion_sent_at = Instant::now() - motion_flush_interval;
 
     println!("session active with peer '{peer_name}' (udp={})", udp.remote_addr());
 
@@ -161,7 +168,7 @@ pub async fn run_session(
                     drop(guard);
 
                     send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
-                    return_edge = RelativeEdgeDetector::edge_for_position(peer_position.opposite());
+                    return_edge = RelativeEdgeDetector::edge_for_position(peer_position);
                     clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
 
                     let _ = session
@@ -217,6 +224,21 @@ pub async fn run_session(
                     break;
                 }
             }
+            _ = motion_flush_tick.tick(), if pending_out_dx != 0 || pending_out_dy != 0 => {
+                if sm.state() == ControlState::Sending {
+                    let event = InputEvent::MouseMotion {
+                        dx: pending_out_dx,
+                        dy: pending_out_dy,
+                    };
+                    if let Err(err) = udp.send_motion(event).await {
+                        eprintln!("failed forwarding coalesced motion to '{peer_name}': {err}");
+                        break;
+                    }
+                    last_motion_sent_at = Instant::now();
+                }
+                pending_out_dx = 0;
+                pending_out_dy = 0;
+            }
             Some(local_ev) = local_input_rx.recv() => {
                 let now = started_at.elapsed();
                 match local_ev {
@@ -230,14 +252,41 @@ pub async fn run_session(
                     }
                     LocalInputEvent::Hardware(event) => {
                         if sm.state() == ControlState::Sending {
-                            let res = if event.is_unreliable_eligible() {
-                                udp.send_motion(event).await.map(|_| ())
+                            if let InputEvent::MouseMotion { dx, dy } = event {
+                                pending_out_dx = pending_out_dx.saturating_add(dx);
+                                pending_out_dy = pending_out_dy.saturating_add(dy);
+                                if last_motion_sent_at.elapsed() >= motion_flush_interval {
+                                    let coalesced = InputEvent::MouseMotion {
+                                        dx: pending_out_dx,
+                                        dy: pending_out_dy,
+                                    };
+                                    pending_out_dx = 0;
+                                    pending_out_dy = 0;
+                                    if let Err(err) = udp.send_motion(coalesced).await {
+                                        eprintln!("failed forwarding motion to '{peer_name}': {err}");
+                                        break;
+                                    }
+                                    last_motion_sent_at = Instant::now();
+                                }
                             } else {
-                                session.tcp.send(&Message::Input(event)).await.map(|_| ())
-                            };
-                            if let Err(err) = res {
-                                eprintln!("failed forwarding input to '{peer_name}': {err}");
-                                break;
+                                // Flush pending motion first so clicks/keys preserve exact ordering.
+                                if pending_out_dx != 0 || pending_out_dy != 0 {
+                                    let coalesced = InputEvent::MouseMotion {
+                                        dx: pending_out_dx,
+                                        dy: pending_out_dy,
+                                    };
+                                    pending_out_dx = 0;
+                                    pending_out_dy = 0;
+                                    if let Err(err) = udp.send_motion(coalesced).await {
+                                        eprintln!("failed forwarding motion to '{peer_name}': {err}");
+                                        break;
+                                    }
+                                    last_motion_sent_at = Instant::now();
+                                }
+                                if let Err(err) = session.tcp.send(&Message::Input(event)).await {
+                                    eprintln!("failed forwarding input to '{peer_name}': {err}");
+                                    break;
+                                }
                             }
                         } else if sm.state() == ControlState::Idle
                             && edge_switch_enabled
@@ -330,8 +379,7 @@ pub async fn run_session(
                             let mirrored_pos = remote_pos.opposite();
                             peer_position = mirrored_pos;
                             send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
-                            return_edge =
-                                RelativeEdgeDetector::edge_for_position(peer_position.opposite());
+                            return_edge = RelativeEdgeDetector::edge_for_position(peer_position);
 
                             let mirrored_role = NodeRole::from_wire_byte(remote_role_byte)
                                 .map(NodeRole::opposite)
@@ -369,21 +417,38 @@ pub async fn run_session(
                 }
             }
             udp_res = udp.recv_motion() => {
-                if let Ok((_, event)) = udp_res
+                if let Ok((_, first_event)) = udp_res
                     && sm.state() == ControlState::Receiving
                 {
-                    if let Some(dev) = virtual_dev.as_mut()
-                        && let Err(err) = dev.inject(event)
-                    {
-                        eprintln!("failed injecting UDP motion event: {err}");
+                    let (mut total_dx, mut total_dy) = match first_event {
+                        InputEvent::MouseMotion { dx, dy } => (dx, dy),
+                        _ => (0, 0),
+                    };
+                    // Drain any already-queued UDP motion datagrams into a single uinput injection.
+                    while let Ok(Some((_, queued))) = udp.try_recv_motion() {
+                        if let InputEvent::MouseMotion { dx, dy } = queued {
+                            total_dx = total_dx.saturating_add(dx);
+                            total_dy = total_dy.saturating_add(dy);
+                        }
                     }
-                    if edge_switch_enabled
-                        && let InputEvent::MouseMotion { dx, dy } = event
-                        && remote_edge_detector.apply_motion_for_edge(dx, dy, return_edge)
-                    {
-                        remote_edge_detector.recenter();
-                        let actions = sm.handle(StateEvent::PanicHotkey, started_at.elapsed());
-                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+
+                    if total_dx != 0 || total_dy != 0 {
+                        let coalesced = InputEvent::MouseMotion {
+                            dx: total_dx,
+                            dy: total_dy,
+                        };
+                        if let Some(dev) = virtual_dev.as_mut()
+                            && let Err(err) = dev.inject(coalesced)
+                        {
+                            eprintln!("failed injecting UDP motion event: {err}");
+                        }
+                        if edge_switch_enabled
+                            && remote_edge_detector.apply_motion_for_edge(total_dx, total_dy, return_edge)
+                        {
+                            remote_edge_detector.recenter();
+                            let actions = sm.handle(StateEvent::PanicHotkey, started_at.elapsed());
+                            execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                        }
                     }
                 }
             }
