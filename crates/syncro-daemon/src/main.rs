@@ -11,6 +11,7 @@ mod ipc_server;
 mod radar;
 mod session;
 mod tray;
+mod wayland_edge;
 
 use std::fs;
 use std::path::{Path, PathBuf};

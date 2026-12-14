@@ -16,6 +16,7 @@ use crate::clipboard::{ClipboardTracker, SystemClipboardBackend, effective_max_b
 use crate::edge::RelativeEdgeDetector;
 use crate::input_loop::LocalInputEvent;
 use crate::ipc_server::{DaemonState, SessionCommand};
+use crate::wayland_edge::spawn_wayland_edge_barrier;
 
 /// Runs the bidirectional encrypted KVM loop for one authenticated peer session.
 ///
@@ -65,6 +66,29 @@ pub async fn run_session(
     let mut return_edge = RelativeEdgeDetector::edge_for_position(peer_position);
     let mut local_edge_detector = RelativeEdgeDetector::default_screen();
     let mut remote_edge_detector = RelativeEdgeDetector::default_screen();
+
+    let desired_barrier_edge = |state: ControlState, enabled: bool, role: NodeRole, send: _, ret: _| {
+        if !enabled {
+            None
+        } else if state == ControlState::Idle && role != NodeRole::Secondary {
+            Some(send)
+        } else if state == ControlState::Receiving {
+            Some(ret)
+        } else {
+            None
+        }
+    };
+    let initial_barrier_edge =
+        desired_barrier_edge(ControlState::Idle, edge_switch_enabled, local_role, send_edge, return_edge);
+    let (wl_barrier, mut wl_edge_rx) =
+        match spawn_wayland_edge_barrier(initial_barrier_edge, shutdown_rx.clone()) {
+            Some((barrier, rx)) => {
+                println!("native Wayland 1px edge barrier active");
+                (Some(barrier), Some(rx))
+            }
+            None => (None, None),
+        };
+    let use_wl_barrier = wl_barrier.is_some();
 
     let clipboard_backend = SystemClipboardBackend::detect();
     let mut clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
@@ -156,6 +180,15 @@ pub async fn run_session(
     }
 
     loop {
+        if let Some(barrier) = wl_barrier.as_ref() {
+            barrier.set_edge(desired_barrier_edge(
+                sm.state(),
+                edge_switch_enabled,
+                local_role,
+                send_edge,
+                return_edge,
+            ));
+        }
         tokio::select! {
             changed = config_changed_rx.changed() => {
                 if changed.is_ok() {
@@ -169,6 +202,15 @@ pub async fn run_session(
 
                     send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
                     return_edge = RelativeEdgeDetector::edge_for_position(peer_position);
+                    if let Some(barrier) = wl_barrier.as_ref() {
+                        barrier.set_edge(desired_barrier_edge(
+                            sm.state(),
+                            edge_switch_enabled,
+                            local_role,
+                            send_edge,
+                            return_edge,
+                        ));
+                    }
                     clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
 
                     let _ = session
@@ -239,6 +281,35 @@ pub async fn run_session(
                 pending_out_dx = 0;
                 pending_out_dy = 0;
             }
+            Some(wl_edge) = async {
+                match wl_edge_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let now = started_at.elapsed();
+                if edge_switch_enabled {
+                    if sm.state() == ControlState::Idle
+                        && local_role != NodeRole::Secondary
+                        && wl_edge == send_edge
+                    {
+                        let actions = sm.handle(StateEvent::LocalSwitchHotkey, now);
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                    } else if sm.state() == ControlState::Receiving && wl_edge == return_edge {
+                        let actions = sm.handle(StateEvent::PanicHotkey, now);
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
+                    }
+                    if let Some(barrier) = wl_barrier.as_ref() {
+                        barrier.set_edge(desired_barrier_edge(
+                            sm.state(),
+                            edge_switch_enabled,
+                            local_role,
+                            send_edge,
+                            return_edge,
+                        ));
+                    }
+                }
+            }
             Some(local_ev) = local_input_rx.recv() => {
                 let now = started_at.elapsed();
                 match local_ev {
@@ -288,7 +359,8 @@ pub async fn run_session(
                                     break;
                                 }
                             }
-                        } else if sm.state() == ControlState::Idle
+                        } else if !use_wl_barrier
+                            && sm.state() == ControlState::Idle
                             && edge_switch_enabled
                             && local_role != NodeRole::Secondary
                             && let InputEvent::MouseMotion { dx, dy } = event
@@ -442,7 +514,8 @@ pub async fn run_session(
                         {
                             eprintln!("failed injecting UDP motion event: {err}");
                         }
-                        if edge_switch_enabled
+                        if !use_wl_barrier
+                            && edge_switch_enabled
                             && remote_edge_detector.apply_motion_for_edge(total_dx, total_dy, return_edge)
                         {
                             remote_edge_detector.recenter();
