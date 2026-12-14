@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 
 use syncro_core::{ClipboardBackend, ClipboardPayload, CoreError};
 
+use crate::wayland_edge::discover_wayland_display;
+
 /// MIME type used for UTF-8 plain-text clipboard synchronization.
 pub const TEXT_PLAIN_UTF8: &str = "text/plain;charset=utf-8";
 
@@ -73,12 +75,14 @@ impl ClipboardTool {
 #[derive(Debug, Clone)]
 pub struct SystemClipboardBackend {
     tool: Option<ClipboardTool>,
+    wayland_display: Option<String>,
 }
 
 impl SystemClipboardBackend {
     /// Auto-detects the best available clipboard helper for the current session.
     pub fn detect() -> Self {
-        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let wayland_display = discover_wayland_display();
+        let has_wayland = wayland_display.is_some();
         let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
 
         let tool = if has_wayland && command_exists("wl-paste") && command_exists("wl-copy") {
@@ -91,7 +95,10 @@ impl SystemClipboardBackend {
             None
         };
 
-        Self { tool }
+        Self {
+            tool,
+            wayland_display,
+        }
     }
 
     /// Returns the detected clipboard backend tool, if any.
@@ -112,6 +119,9 @@ impl SystemClipboardBackend {
         let mut cmd = match tool {
             ClipboardTool::WaylandWlClipboard => {
                 let mut c = Command::new("wl-paste");
+                if let Some(disp) = &self.wayland_display {
+                    c.env("WAYLAND_DISPLAY", disp);
+                }
                 c.arg("--list-types");
                 c
             }
@@ -149,6 +159,9 @@ impl ClipboardBackend for SystemClipboardBackend {
         let mut cmd = match tool {
             ClipboardTool::WaylandWlClipboard => {
                 let mut c = Command::new("wl-paste");
+                if let Some(disp) = &self.wayland_display {
+                    c.env("WAYLAND_DISPLAY", disp);
+                }
                 if is_text {
                     c.arg("--no-newline");
                 }
@@ -198,6 +211,9 @@ impl ClipboardBackend for SystemClipboardBackend {
         let mut cmd = match tool {
             ClipboardTool::WaylandWlClipboard => {
                 let mut c = Command::new("wl-copy");
+                if let Some(disp) = &self.wayland_display {
+                    c.env("WAYLAND_DISPLAY", disp);
+                }
                 c.args(["--type", &payload.mime_type]);
                 c
             }
@@ -376,7 +392,10 @@ mod tests {
 
     #[test]
     fn noop_backend_returns_none_and_accepts_write() {
-        let mut backend = SystemClipboardBackend { tool: None };
+        let mut backend = SystemClipboardBackend {
+            tool: None,
+            wayland_display: None,
+        };
         assert_eq!(backend.backend_name(), "noop");
         assert!(backend.read().expect("noop read should succeed").is_none());
         let payload = ClipboardPayload {
