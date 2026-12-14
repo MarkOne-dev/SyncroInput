@@ -211,21 +211,30 @@ async fn run() -> Result<(), String> {
                 match accepted {
                     Ok((stream, addr)) => {
                         let (node_name, identity, mut known_peers, auto_trust) = snapshot_handshake_params(&state).await;
-                        match accept_handshake(stream, &node_name, &identity, local_udp_port, &mut known_peers, auto_trust).await {
-                            Ok(session) => {
+                        match tokio::time::timeout(
+                            Duration::from_secs(3),
+                            accept_handshake(stream, &node_name, &identity, local_udp_port, &mut known_peers, auto_trust),
+                        )
+                        .await
+                        {
+                            Ok(Ok(session)) => {
                                 persist_peers(&state, known_peers).await;
                                 Some(session)
                             }
-                            Err(NetError::UntrustedPeer {
+                            Ok(Err(NetError::UntrustedPeer {
                                 peer_id,
                                 public_key,
                                 ..
-                            }) => {
+                            })) => {
                                 record_pending_pairing(&state, peer_id, public_key, addr.to_string()).await;
                                 None
                             }
-                            Err(err) => {
+                            Ok(Err(err)) => {
                                 eprintln!("rejected peer from {addr}: {err}");
+                                None
+                            }
+                            Err(_) => {
+                                eprintln!("inbound handshake from {addr} timed out");
                                 None
                             }
                         }
@@ -349,20 +358,28 @@ async fn try_connect_configured_peer(
         else {
             continue;
         };
-        match initiate_handshake(stream, &node_name, &identity, local_udp_port, &mut known_peers, auto_trust).await {
-            Ok(session) => {
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            initiate_handshake(stream, &node_name, &identity, local_udp_port, &mut known_peers, auto_trust),
+        )
+        .await
+        {
+            Ok(Ok(session)) => {
                 persist_peers(state, known_peers).await;
                 return Some(session);
             }
-            Err(NetError::UntrustedPeer {
+            Ok(Err(NetError::UntrustedPeer {
                 peer_id,
                 public_key,
                 ..
-            }) => {
+            })) => {
                 record_pending_pairing(state, peer_id, public_key, addr).await;
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 eprintln!("handshake with peer '{}' ({addr}) failed: {err}", peer.name);
+            }
+            Err(_) => {
+                eprintln!("handshake with peer '{}' ({addr}) timed out", peer.name);
             }
         }
     }
