@@ -109,7 +109,13 @@ pub async fn initiate_handshake(
     write_raw_frame(&mut stream, 0, &hello).await?;
 
     let ephem = EphemeralKeypair::generate()?;
-    let signed_ephem = build_signed_ephemeral(local_identity, &ephem.public_key_bytes());
+    let signed_ephem = build_signed_ephemeral(
+        local_identity,
+        SessionRole::Initiator,
+        local_node_name,
+        local_udp_port,
+        &ephem.public_key_bytes(),
+    );
     write_exact(&mut stream, &signed_ephem).await?;
 
     let (_, reply) = read_raw_frame(&mut stream).await?;
@@ -122,7 +128,14 @@ pub async fn initiate_handshake(
         return Err(NetError::InvalidHandshake("expected HelloAck".to_owned()));
     };
 
-    let peer_ephem_pub = read_and_verify_ephemeral(&mut stream, &peer_pub).await?;
+    let peer_ephem_pub = read_and_verify_ephemeral(
+        &mut stream,
+        &peer_pub,
+        SessionRole::Responder,
+        &peer_name,
+        peer_udp_port,
+    )
+    .await?;
     verify_tofu(&peer_name, &peer_pub, known_peers, auto_trust)?;
 
     let cipher = Arc::new(ephem.derive_session_cipher(&peer_ephem_pub));
@@ -163,7 +176,14 @@ pub async fn accept_handshake(
         return Err(NetError::InvalidHandshake("expected Hello".to_owned()));
     };
 
-    let peer_ephem_pub = read_and_verify_ephemeral(&mut stream, &peer_pub).await?;
+    let peer_ephem_pub = read_and_verify_ephemeral(
+        &mut stream,
+        &peer_pub,
+        SessionRole::Initiator,
+        &peer_name,
+        peer_udp_port,
+    )
+    .await?;
     verify_tofu(&peer_name, &peer_pub, known_peers, auto_trust)?;
 
     let ack = Message::HelloAck {
@@ -174,7 +194,13 @@ pub async fn accept_handshake(
     write_raw_frame(&mut stream, 0, &ack).await?;
 
     let ephem = EphemeralKeypair::generate()?;
-    let signed_ephem = build_signed_ephemeral(local_identity, &ephem.public_key_bytes());
+    let signed_ephem = build_signed_ephemeral(
+        local_identity,
+        SessionRole::Responder,
+        local_node_name,
+        local_udp_port,
+        &ephem.public_key_bytes(),
+    );
     write_exact(&mut stream, &signed_ephem).await?;
 
     let cipher = Arc::new(ephem.derive_session_cipher(&peer_ephem_pub));
@@ -193,11 +219,36 @@ pub async fn accept_handshake(
     })
 }
 
+fn build_transcript(
+    role: SessionRole,
+    node_name: &str,
+    udp_port: u16,
+    ephem_pub: &[u8; KEY_LEN],
+) -> Vec<u8> {
+    let role_byte = match role {
+        SessionRole::Initiator => 0x01u8,
+        SessionRole::Responder => 0x02u8,
+    };
+    let name_bytes = node_name.as_bytes();
+    let name_len = name_bytes.len().min(u16::MAX as usize) as u16;
+    let mut transcript = Vec::with_capacity(1 + 2 + name_len as usize + 2 + KEY_LEN);
+    transcript.push(role_byte);
+    transcript.extend_from_slice(&name_len.to_be_bytes());
+    transcript.extend_from_slice(&name_bytes[..name_len as usize]);
+    transcript.extend_from_slice(&udp_port.to_be_bytes());
+    transcript.extend_from_slice(ephem_pub);
+    transcript
+}
+
 fn build_signed_ephemeral(
     identity: &IdentityKeypair,
+    role: SessionRole,
+    node_name: &str,
+    udp_port: u16,
     ephem_pub: &[u8; KEY_LEN],
 ) -> [u8; SIGNED_EPHEMERAL_LEN] {
-    let signature = identity.sign(ephem_pub);
+    let transcript = build_transcript(role, node_name, udp_port, ephem_pub);
+    let signature = identity.sign(&transcript);
     let mut packet = [0u8; SIGNED_EPHEMERAL_LEN];
     packet[..KEY_LEN].copy_from_slice(ephem_pub);
     packet[KEY_LEN..].copy_from_slice(&signature);
@@ -207,6 +258,9 @@ fn build_signed_ephemeral(
 async fn read_and_verify_ephemeral(
     stream: &mut TcpStream,
     peer_identity_pub: &[u8; KEY_LEN],
+    peer_role: SessionRole,
+    peer_node_name: &str,
+    peer_udp_port: u16,
 ) -> Result<[u8; KEY_LEN], NetError> {
     let mut packet = [0u8; SIGNED_EPHEMERAL_LEN];
     read_exact(stream, &mut packet).await?;
@@ -216,7 +270,8 @@ async fn read_and_verify_ephemeral(
     let mut signature = [0u8; SIGNATURE_LEN];
     signature.copy_from_slice(&packet[KEY_LEN..]);
 
-    IdentityKeypair::verify(peer_identity_pub, &ephem_pub, &signature)?;
+    let transcript = build_transcript(peer_role, peer_node_name, peer_udp_port, &ephem_pub);
+    IdentityKeypair::verify(peer_identity_pub, &transcript, &signature)?;
     Ok(ephem_pub)
 }
 
