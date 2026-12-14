@@ -185,6 +185,7 @@ async fn run() -> Result<(), String> {
 
     // Main connection loop: accepts inbound peers or dials configured outbound peers.
     let mut inbound_rate_limiter: HashMap<IpAddr, (u32, Instant)> = HashMap::new();
+    let mut reconnect_delay = Duration::from_millis(250);
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -254,11 +255,18 @@ async fn run() -> Result<(), String> {
                     }
                 }
             }
-            _ = sleep(Duration::from_secs(2)) => {
-                try_connect_configured_peer(&state, local_udp_port).await
+            _ = sleep(reconnect_delay) => {
+                let connected = try_connect_configured_peer(&state, local_udp_port).await;
+                if connected.is_some() {
+                    reconnect_delay = Duration::from_millis(250);
+                } else {
+                    reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(2));
+                }
+                connected
             }
             changed = config_changed_rx.changed() => {
                 if changed.is_ok() {
+                    reconnect_delay = Duration::from_millis(250);
                     try_connect_configured_peer(&state, local_udp_port).await
                 } else {
                     None
