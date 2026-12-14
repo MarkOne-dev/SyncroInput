@@ -89,6 +89,7 @@ pub fn spawn_wayland_edge_barrier(
                 buffer: None,
                 configured_size: (0, 0),
                 active_edge: initial_edge,
+                pointer_on_barrier: false,
                 hit_tx,
             };
 
@@ -180,6 +181,7 @@ struct BarrierState {
     buffer: Option<wl_buffer::WlBuffer>,
     configured_size: (u32, u32),
     active_edge: Option<ScreenEdge>,
+    pointer_on_barrier: bool,
     hit_tx: mpsc::Sender<ScreenEdge>,
 }
 
@@ -196,6 +198,7 @@ impl BarrierState {
         }
         self.shm_file = None;
         self.configured_size = (0, 0);
+        self.pointer_on_barrier = false;
     }
 
     fn rebuild_surface(&mut self, qh: &QueueHandle<Self>) {
@@ -400,11 +403,27 @@ impl Dispatch<wl_pointer::WlPointer, ()> for BarrierState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Enter { surface, .. } = event
-            && state.surface.as_ref() == Some(&surface)
-            && let Some(edge) = state.active_edge
-        {
-            let _ = state.hit_tx.try_send(edge);
+        match event {
+            wl_pointer::Event::Enter { surface, .. }
+                if state.surface.as_ref() == Some(&surface) =>
+            {
+                state.pointer_on_barrier = true;
+                if let Some(edge) = state.active_edge {
+                    let _ = state.hit_tx.try_send(edge);
+                }
+            }
+            wl_pointer::Event::Motion { .. } if state.pointer_on_barrier => {
+                // Re-fire when the pointer moves while already parked on the 1 px edge.
+                if let Some(edge) = state.active_edge {
+                    let _ = state.hit_tx.try_send(edge);
+                }
+            }
+            wl_pointer::Event::Leave { surface, .. }
+                if state.surface.as_ref() == Some(&surface) =>
+            {
+                state.pointer_on_barrier = false;
+            }
+            _ => {}
         }
     }
 }

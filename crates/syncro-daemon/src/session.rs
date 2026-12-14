@@ -470,6 +470,14 @@ pub async fn run_session(
                                 .or_else(|| (guard.config.peers.len() == 1).then_some(0));
                             if let Some(idx) = target_idx {
                                 guard.config.peers[idx].position = mirrored_pos;
+                            } else {
+                                let tcp_port = guard.config.network.tcp_port;
+                                guard.config.peers.push(syncro_config::PeerConfig {
+                                    name: peer_name.clone(),
+                                    address: session.tcp.peer_addr().ip().to_string(),
+                                    tcp_port,
+                                    position: mirrored_pos,
+                                });
                             }
                             if let Err(err) = save_to_file(&guard.config_path, &guard.config) {
                                 eprintln!("failed to persist synced layout: {err}");
