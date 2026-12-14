@@ -111,6 +111,9 @@ pub enum IpcResponse {
         udp_port: u16,
         /// SHA-256 hex fingerprint of the local identity key.
         identity_fingerprint: String,
+        /// Most recent actionable connection error, if any (cleared on connect).
+        #[serde(default)]
+        last_error: Option<String>,
     },
     /// Trusted peer entries serialized as `<peer_id> <hex_public_key>`.
     Peers {

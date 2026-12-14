@@ -41,6 +41,7 @@ fn ipc_response_round_trip_preserves_status_payload() {
         tcp_port: 24800,
         udp_port: 24801,
         identity_fingerprint: "deadbeef".to_owned(),
+        last_error: Some("Key changed for 'laptop-b'".to_owned()),
     };
 
     let encoded = encode_line(&resp).expect("encoding response should succeed");
