@@ -73,6 +73,7 @@ pub struct EncryptedUdpChannel {
     send_channel: ChannelTag,
     recv_channel: ChannelTag,
     next_send_seq: u64,
+    send_plain_buf: Vec<u8>,
     replay_window: Mutex<ReplayWindow>,
 }
 
@@ -92,6 +93,7 @@ impl EncryptedUdpChannel {
             send_channel,
             recv_channel,
             next_send_seq: 1,
+            send_plain_buf: Vec::with_capacity(16),
             replay_window: Mutex::new(ReplayWindow::default()),
         }
     }
@@ -116,10 +118,12 @@ impl EncryptedUdpChannel {
         }
 
         let seq = self.next_send_seq;
-        let mut plaintext = Vec::with_capacity(9);
-        event.encode(&mut plaintext);
+        self.send_plain_buf.clear();
+        event.encode(&mut self.send_plain_buf);
 
-        let ciphertext = self.cipher.encrypt(self.send_channel, seq, &plaintext)?;
+        let ciphertext = self
+            .cipher
+            .encrypt(self.send_channel, seq, &self.send_plain_buf)?;
         let total_len = UDP_SEQUENCE_LEN + ciphertext.len();
         let mut datagram = [0u8; UDP_RECV_BUF_LEN];
         datagram[..UDP_SEQUENCE_LEN].copy_from_slice(&seq.to_be_bytes());
