@@ -11,18 +11,19 @@ fn machine() -> SessionStateMachine {
 }
 
 #[test]
-fn idle_to_sending_on_switch_request_and_ack() {
+fn idle_to_sending_optimistically_on_local_switch() {
     let mut sm = machine();
     let t0 = Duration::from_secs(1);
 
     assert_eq!(sm.state(), ControlState::Idle);
     assert_eq!(
         sm.handle(StateEvent::LocalSwitchHotkey, t0),
-        vec![Action::SendSwitchRequest]
+        vec![Action::SendSwitchRequest, Action::GrabLocalInput]
     );
-    assert_eq!(
-        sm.handle(StateEvent::RemoteSwitchAck, t0 + Duration::from_millis(10)),
-        vec![Action::GrabLocalInput]
+    assert_eq!(sm.state(), ControlState::Sending);
+    assert!(
+        sm.handle(StateEvent::RemoteSwitchAck, t0 + Duration::from_millis(10))
+            .is_empty()
     );
     assert_eq!(sm.state(), ControlState::Sending);
 }

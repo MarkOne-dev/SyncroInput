@@ -118,7 +118,14 @@ impl SessionStateMachine {
             return Vec::new();
         }
         match self.state {
-            ControlState::Idle => vec![Action::SendSwitchRequest],
+            ControlState::Idle => {
+                // Optimistically grab and start streaming immediately instead of stalling
+                // for a TCP SwitchAck round-trip over Wi-Fi.
+                self.state = ControlState::Sending;
+                self.last_switch_at = Some(now);
+                self.last_heartbeat_at = Some(now);
+                vec![Action::SendSwitchRequest, Action::GrabLocalInput]
+            }
             ControlState::Sending => {
                 self.state = ControlState::Idle;
                 self.last_switch_at = Some(now);
@@ -143,6 +150,10 @@ impl SessionStateMachine {
     }
 
     fn handle_remote_switch_ack(&mut self, now: Duration) -> Vec<Action> {
+        if self.state == ControlState::Sending {
+            self.last_heartbeat_at = Some(now);
+            return Vec::new();
+        }
         if self.state != ControlState::Idle {
             return Vec::new();
         }
