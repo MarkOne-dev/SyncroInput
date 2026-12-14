@@ -3,8 +3,7 @@ use std::time::{Duration, Instant};
 
 use syncro_config::{NodeRole, PeerPosition, save_to_file};
 use syncro_core::{
-    Action, ClipboardBackend, ClipboardPayload, ControlState, EdgeDetector, SessionStateMachine,
-    StateEvent,
+    Action, ClipboardBackend, ClipboardPayload, ControlState, SessionStateMachine, StateEvent,
 };
 use syncro_input::VirtualInputDevice;
 use syncro_net::{EstablishedSession, NetError};
@@ -69,21 +68,58 @@ pub async fn run_session(
 
     let clipboard_backend = SystemClipboardBackend::detect();
     let mut clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
-    let mut clipboard_tracker = ClipboardTracker::default();
-    if clipboard_active {
-        println!(
-            "clipboard sync active (backend={}, max_bytes={clipboard_max_bytes})",
-            clipboard_backend.backend_name()
-        );
-        let reader = clipboard_backend.clone();
-        if let Ok(Ok(Some(initial))) = tokio::task::spawn_blocking(move || reader.read()).await
-            && initial.data.len() <= clipboard_max_bytes
-        {
-            clipboard_tracker.record_if_changed(&initial.data);
+    let clipboard_tracker = Arc::new(Mutex::new(ClipboardTracker::default()));
+    let (clipboard_out_tx, mut clipboard_out_rx) = mpsc::channel::<ClipboardPayload>(8);
+    let clipboard_task = if clipboard_backend.tool().is_some() {
+        if clipboard_active {
+            println!(
+                "clipboard sync active (backend={}, max_bytes={clipboard_max_bytes})",
+                clipboard_backend.backend_name()
+            );
         }
-    } else if clipboard_enabled {
-        println!("clipboard sync unavailable (no wl-clipboard, xclip, or xsel found)");
-    }
+        let reader = clipboard_backend.clone();
+        let tracker = Arc::clone(&clipboard_tracker);
+        let shared_state = Arc::clone(&state);
+        Some(tokio::spawn(async move {
+            // Seed tracker with initial clipboard contents so connecting does not overwrite the peer.
+            let init_reader = reader.clone();
+            if let Ok(Ok(Some(initial))) =
+                tokio::task::spawn_blocking(move || init_reader.read()).await
+            {
+                tracker.lock().await.record_if_changed(&initial.data);
+            }
+
+            let mut tick = interval(Duration::from_millis(500));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let (enabled, max_bytes) = {
+                    let guard = shared_state.lock().await;
+                    (
+                        guard.config.clipboard.enabled,
+                        effective_max_bytes(guard.config.clipboard.max_bytes),
+                    )
+                };
+                if !enabled {
+                    continue;
+                }
+                let poll_reader = reader.clone();
+                if let Ok(Ok(Some(payload))) =
+                    tokio::task::spawn_blocking(move || poll_reader.read()).await
+                    && payload.data.len() <= max_bytes
+                    && tracker.lock().await.record_if_changed(&payload.data)
+                    && clipboard_out_tx.send(payload).await.is_err()
+                {
+                    break;
+                }
+            }
+        }))
+    } else {
+        if clipboard_enabled {
+            println!("clipboard sync unavailable (no wl-clipboard, xclip, or xsel found)");
+        }
+        None
+    };
 
     let mut udp = session.attach_udp_socket(udp_socket);
     let mut virtual_dev = match VirtualInputDevice::create() {
@@ -98,8 +134,6 @@ pub async fn run_session(
     let started_at = Instant::now();
     let mut heartbeat_tick = interval(heartbeat_interval);
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut clipboard_tick = interval(Duration::from_millis(500));
-    clipboard_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     println!("session active with peer '{peer_name}' (udp={})", udp.remote_addr());
 
@@ -164,29 +198,23 @@ pub async fn run_session(
                     sm.state(),
                 ).await;
             }
-            _ = clipboard_tick.tick(), if clipboard_active => {
-                let reader = clipboard_backend.clone();
-                if let Ok(Ok(Some(payload))) = tokio::task::spawn_blocking(move || reader.read()).await
-                    && payload.data.len() <= clipboard_max_bytes
-                    && clipboard_tracker.record_if_changed(&payload.data)
-                {
-                    let byte_len = payload.data.len() as u32;
-                    let offer = Message::ClipboardOffer {
-                        mime_type: payload.mime_type.clone(),
-                        byte_len,
-                    };
-                    let data_msg = Message::ClipboardData {
-                        mime_type: payload.mime_type,
-                        data: payload.data,
-                    };
-                    if let Err(err) = session.tcp.send(&offer).await {
-                        eprintln!("failed sending clipboard offer to '{peer_name}': {err}");
-                        break;
-                    }
-                    if let Err(err) = session.tcp.send(&data_msg).await {
-                        eprintln!("failed sending clipboard data to '{peer_name}': {err}");
-                        break;
-                    }
+            Some(payload) = clipboard_out_rx.recv(), if clipboard_active => {
+                let byte_len = payload.data.len() as u32;
+                let offer = Message::ClipboardOffer {
+                    mime_type: payload.mime_type.clone(),
+                    byte_len,
+                };
+                let data_msg = Message::ClipboardData {
+                    mime_type: payload.mime_type,
+                    data: payload.data,
+                };
+                if let Err(err) = session.tcp.send(&offer).await {
+                    eprintln!("failed sending clipboard offer to '{peer_name}': {err}");
+                    break;
+                }
+                if let Err(err) = session.tcp.send(&data_msg).await {
+                    eprintln!("failed sending clipboard data to '{peer_name}': {err}");
+                    break;
                 }
             }
             Some(local_ev) = local_input_rx.recv() => {
@@ -215,15 +243,11 @@ pub async fn run_session(
                             && edge_switch_enabled
                             && local_role != NodeRole::Secondary
                             && let InputEvent::MouseMotion { dx, dy } = event
+                            && local_edge_detector.apply_motion_for_edge(dx, dy, send_edge)
                         {
-                            local_edge_detector.apply_motion(dx, dy);
-                            if let Ok(Some(edge)) = local_edge_detector.poll_edge()
-                                && edge == send_edge
-                            {
-                                local_edge_detector.recenter();
-                                let actions = sm.handle(StateEvent::LocalSwitchHotkey, now);
-                                execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
-                            }
+                            local_edge_detector.recenter();
+                            let actions = sm.handle(StateEvent::LocalSwitchHotkey, now);
+                            execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
                         }
                     }
                 }
@@ -281,19 +305,21 @@ pub async fn run_session(
                     Message::ClipboardData { mime_type, data } => {
                         if clipboard_active
                             && data.len() <= clipboard_max_bytes
-                            && clipboard_tracker.record_if_changed(&data)
+                            && clipboard_tracker.lock().await.record_if_changed(&data)
                         {
                             let mut writer = clipboard_backend.clone();
                             let payload = ClipboardPayload { mime_type, data };
-                            match tokio::task::spawn_blocking(move || writer.write(&payload)).await {
-                                Ok(Ok(())) => {}
-                                Ok(Err(err)) => {
-                                    eprintln!("failed writing clipboard payload: {err}");
+                            tokio::spawn(async move {
+                                match tokio::task::spawn_blocking(move || writer.write(&payload)).await {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(err)) => {
+                                        eprintln!("failed writing clipboard payload: {err}");
+                                    }
+                                    Err(err) => {
+                                        eprintln!("clipboard write task failed: {err}");
+                                    }
                                 }
-                                Err(err) => {
-                                    eprintln!("clipboard write task failed: {err}");
-                                }
-                            }
+                            });
                         }
                     }
                     Message::LayoutSync {
@@ -353,19 +379,19 @@ pub async fn run_session(
                     }
                     if edge_switch_enabled
                         && let InputEvent::MouseMotion { dx, dy } = event
+                        && remote_edge_detector.apply_motion_for_edge(dx, dy, return_edge)
                     {
-                        remote_edge_detector.apply_motion(dx, dy);
-                        if let Ok(Some(edge)) = remote_edge_detector.poll_edge()
-                            && edge == return_edge
-                        {
-                            remote_edge_detector.recenter();
-                            let actions = sm.handle(StateEvent::PanicHotkey, started_at.elapsed());
-                            execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
-                        }
+                        remote_edge_detector.recenter();
+                        let actions = sm.handle(StateEvent::PanicHotkey, started_at.elapsed());
+                        execute_actions(actions, &mut session, &mut virtual_dev, grab_tx, &state, sm.state()).await;
                     }
                 }
             }
         }
+    }
+
+    if let Some(task) = clipboard_task {
+        task.abort();
     }
 
     // Failsafe cleanup on session exit.

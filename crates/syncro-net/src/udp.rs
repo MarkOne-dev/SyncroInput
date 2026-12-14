@@ -67,11 +67,14 @@ impl EncryptedUdpChannel {
         event.encode(&mut plaintext);
 
         let ciphertext = self.cipher.encrypt(self.send_channel, seq, &plaintext)?;
-        let mut datagram = Vec::with_capacity(UDP_SEQUENCE_LEN + ciphertext.len());
-        datagram.extend_from_slice(&seq.to_be_bytes());
-        datagram.extend_from_slice(&ciphertext);
+        let total_len = UDP_SEQUENCE_LEN + ciphertext.len();
+        let mut datagram = [0u8; UDP_RECV_BUF_LEN];
+        datagram[..UDP_SEQUENCE_LEN].copy_from_slice(&seq.to_be_bytes());
+        datagram[UDP_SEQUENCE_LEN..total_len].copy_from_slice(&ciphertext);
 
-        self.socket.send_to(&datagram, self.remote_addr).await?;
+        self.socket
+            .send_to(&datagram[..total_len], self.remote_addr)
+            .await?;
         self.next_send_seq = seq.wrapping_add(1);
         Ok(seq)
     }

@@ -40,18 +40,44 @@ impl RelativeEdgeDetector {
     }
 
     /// Applies a relative pointer delta and records any screen boundary hit.
+    ///
+    /// Horizontal and vertical edges are evaluated independently so diagonal
+    /// movement along the full length of an edge still triggers it reliably.
+    #[cfg(test)]
     pub fn apply_motion(&mut self, dx: i32, dy: i32) {
         self.x = (self.x.saturating_add(dx)).clamp(0, self.width);
         self.y = (self.y.saturating_add(dy)).clamp(0, self.height);
 
-        if dx < 0 && self.x <= 0 {
-            self.pending_edge = Some(ScreenEdge::Left);
-        } else if dx > 0 && self.x >= self.width {
-            self.pending_edge = Some(ScreenEdge::Right);
-        } else if dy < 0 && self.y <= 0 {
-            self.pending_edge = Some(ScreenEdge::Top);
-        } else if dy > 0 && self.y >= self.height {
-            self.pending_edge = Some(ScreenEdge::Bottom);
+        let hit_left = dx < 0 && self.x <= 0;
+        let hit_right = dx > 0 && self.x >= self.width;
+        let hit_top = dy < 0 && self.y <= 0;
+        let hit_bottom = dy > 0 && self.y >= self.height;
+
+        if hit_left || hit_right || hit_top || hit_bottom {
+            self.pending_edge = if hit_left {
+                Some(ScreenEdge::Left)
+            } else if hit_right {
+                Some(ScreenEdge::Right)
+            } else if hit_top {
+                Some(ScreenEdge::Top)
+            } else {
+                Some(ScreenEdge::Bottom)
+            };
+        }
+    }
+
+    /// Returns `true` if the virtual cursor is currently touching `edge` while
+    /// moving toward it (evaluates the whole edge length regardless of the
+    /// perpendicular coordinate).
+    pub fn apply_motion_for_edge(&mut self, dx: i32, dy: i32, edge: ScreenEdge) -> bool {
+        self.x = (self.x.saturating_add(dx)).clamp(0, self.width);
+        self.y = (self.y.saturating_add(dy)).clamp(0, self.height);
+
+        match edge {
+            ScreenEdge::Left => dx < 0 && self.x <= 0,
+            ScreenEdge::Right => dx > 0 && self.x >= self.width,
+            ScreenEdge::Top => dy < 0 && self.y <= 0,
+            ScreenEdge::Bottom => dy > 0 && self.y >= self.height,
         }
     }
 
@@ -105,5 +131,12 @@ mod tests {
         detector.recenter();
         detector.apply_motion(0, 300);
         assert_eq!(detector.poll_edge().expect("poll"), Some(ScreenEdge::Bottom));
+    }
+
+    #[test]
+    fn apply_motion_for_edge_triggers_on_diagonal_full_edge_hit() {
+        let mut detector = RelativeEdgeDetector::new(1000, 500);
+        assert!(!detector.apply_motion_for_edge(200, 100, ScreenEdge::Right));
+        assert!(detector.apply_motion_for_edge(400, 50, ScreenEdge::Right));
     }
 }

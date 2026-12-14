@@ -103,11 +103,31 @@ pub fn spawn_input_capture(
                 for (_, device) in &mut devices {
                     match device.fetch_events() {
                         Ok(events) => {
+                            let mut pending_dx = 0i32;
+                            let mut pending_dy = 0i32;
+
                             for raw in events {
                                 had_activity = true;
                                 let Some(ev) = from_evdev_event(raw) else {
                                     continue;
                                 };
+
+                                if let InputEvent::MouseMotion { dx, dy } = ev {
+                                    pending_dx = pending_dx.saturating_add(dx);
+                                    pending_dy = pending_dy.saturating_add(dy);
+                                    continue;
+                                }
+
+                                if pending_dx != 0 || pending_dy != 0 {
+                                    let _ = event_tx.try_send(LocalInputEvent::Hardware(
+                                        InputEvent::MouseMotion {
+                                            dx: pending_dx,
+                                            dy: pending_dy,
+                                        },
+                                    ));
+                                    pending_dx = 0;
+                                    pending_dy = 0;
+                                }
 
                                 if let InputEvent::Key { code, state } = ev {
                                     match matcher.observe_any(code, state, &hotkeys) {
@@ -123,9 +143,18 @@ pub fn spawn_input_capture(
                                     }
                                 }
 
-                                if is_grabbed || matches!(ev, InputEvent::MouseMotion { .. }) {
+                                if is_grabbed {
                                     let _ = event_tx.try_send(LocalInputEvent::Hardware(ev));
                                 }
+                            }
+
+                            if pending_dx != 0 || pending_dy != 0 {
+                                let _ = event_tx.try_send(LocalInputEvent::Hardware(
+                                    InputEvent::MouseMotion {
+                                        dx: pending_dx,
+                                        dy: pending_dy,
+                                    },
+                                ));
                             }
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -136,7 +165,7 @@ pub fn spawn_input_capture(
                 }
 
                 if !had_activity {
-                    thread::sleep(Duration::from_millis(2));
+                    thread::sleep(Duration::from_millis(1));
                 }
             }
 
