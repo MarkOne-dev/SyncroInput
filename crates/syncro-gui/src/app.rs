@@ -220,6 +220,7 @@ impl Render for SyncroApp {
                     daemon_online,
                     discoverable: self.discoverable,
                     show_manual_setup: self.show_manual_peer_setup,
+                    connected_peer: self.connected_peer.as_deref(),
                     nearby_peers: &self.nearby_peers,
                     configured_peers: &self.config.peers,
                     trusted_peers: &self.trusted_peers,

@@ -3,10 +3,10 @@ use gpui_kit::component::{
     ActiveTheme, Sizable as _,
     button::{Button, ButtonVariants as _},
 };
-use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 use syncro_ipc::PendingPairingInfo;
 
-/// Renders a prominent confirmation card when a remote peer requests SAS pairing.
+/// Renders a prominent centered confirmation card when a remote peer requests SAS pairing.
 pub fn render_pairing_prompt<T: 'static>(
     pairing: Option<&PendingPairingInfo>,
     cx: &mut Context<T>,
@@ -17,8 +17,9 @@ pub fn render_pairing_prompt<T: 'static>(
     };
 
     let theme = cx.theme();
-    let border = theme.primary;
+    let primary = theme.primary;
     let bg = theme.muted;
+    let card = theme.background;
     let fg = theme.foreground;
     let muted_fg = theme.muted_foreground;
     let peer_accept = pairing.peer_id.clone();
@@ -29,54 +30,61 @@ pub fn render_pairing_prompt<T: 'static>(
     div()
         .mx_6()
         .mt_4()
-        .p_4()
+        .p_5()
         .rounded_lg()
         .border_2()
-        .border_color(border)
+        .border_color(primary)
         .bg(bg)
+        .shadow_md()
         .flex()
+        .flex_col()
         .items_center()
-        .justify_between()
-        .gap_4()
+        .gap_3()
         .child(
             div()
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap_1()
                 .child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .font_semibold()
                         .text_color(fg)
-                        .child(format!("Pair with \"{}\"?", pairing.peer_id)),
+                        .child(format!("Does this code match on \"{}\"?", pairing.peer_id)),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(muted_fg)
                         .child(format!(
-                            "From {} · Confirm this code matches the other screen:",
+                            "Connection from {} · Request expires in 30s",
                             pairing.address
                         )),
                 ),
         )
         .child(
             div()
+                .px_6()
+                .py_2p5()
+                .rounded_lg()
+                .border_2()
+                .border_color(primary.opacity(0.6))
+                .bg(card)
+                .text_2xl()
+                .font_bold()
+                .text_color(fg)
+                .min_w(px(180.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(pairing.sas_code.clone()),
+        )
+        .child(
+            div()
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(
-                    div()
-                        .px_3()
-                        .py_1p5()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(border)
-                        .text_lg()
-                        .font_bold()
-                        .text_color(fg)
-                        .child(pairing.sas_code.clone()),
-                )
                 .child(
                     Button::new("pairing-reject")
                         .outline()
@@ -90,7 +98,7 @@ pub fn render_pairing_prompt<T: 'static>(
                     Button::new("pairing-accept")
                         .primary()
                         .small()
-                        .label("Confirm & Pair")
+                        .label("Codes Match — Pair")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             on_accept(this, peer_accept.clone(), true, window, cx);
                         })),
