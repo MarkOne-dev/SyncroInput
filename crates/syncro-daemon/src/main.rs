@@ -133,6 +133,7 @@ async fn run() -> Result<(), String> {
         known_peers_path,
         control_state: ControlState::Idle,
         connected_peer: None,
+        last_error: None,
         discoverable: true,
         nearby_peers: NearbyPeerRegistry::new(),
         pending_pairing: None,
@@ -185,6 +186,7 @@ async fn run() -> Result<(), String> {
 
     // Main connection loop: accepts inbound peers or dials configured outbound peers.
     let mut inbound_rate_limiter: HashMap<IpAddr, (u32, Instant)> = HashMap::new();
+    let mut reconnect_delay = Duration::from_millis(250);
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -227,6 +229,7 @@ async fn run() -> Result<(), String> {
                         {
                             Ok(Ok(session)) => {
                                 persist_peers(&state, known_peers).await;
+                                state.lock().await.last_error = None;
                                 Some(session)
                             }
                             Ok(Err(NetError::UntrustedPeer {
@@ -237,12 +240,24 @@ async fn run() -> Result<(), String> {
                                 record_pending_pairing(&state, peer_id, public_key, addr.to_string()).await;
                                 None
                             }
+                            Ok(Err(NetError::KeyMismatch { peer_id, .. })) => {
+                                let msg = format!(
+                                    "Key changed for '{peer_id}' — revoke old key in Peers or click Reset & Re-pair."
+                                );
+                                eprintln!("rejected peer from {addr}: {msg}");
+                                state.lock().await.last_error = Some(msg);
+                                None
+                            }
                             Ok(Err(err)) => {
                                 eprintln!("rejected peer from {addr}: {err}");
+                                state.lock().await.last_error = Some(format!("Connection rejected: {err}"));
                                 None
                             }
                             Err(_) => {
                                 eprintln!("inbound handshake from {addr} timed out");
+                                state.lock().await.last_error = Some(format!(
+                                    "Handshake from {addr} timed out — check firewall or retry."
+                                ));
                                 None
                             }
                         }
@@ -254,11 +269,18 @@ async fn run() -> Result<(), String> {
                     }
                 }
             }
-            _ = sleep(Duration::from_secs(2)) => {
-                try_connect_configured_peer(&state, local_udp_port).await
+            _ = sleep(reconnect_delay) => {
+                let connected = try_connect_configured_peer(&state, local_udp_port).await;
+                if connected.is_some() {
+                    reconnect_delay = Duration::from_millis(250);
+                } else {
+                    reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(2));
+                }
+                connected
             }
             changed = config_changed_rx.changed() => {
                 if changed.is_ok() {
+                    reconnect_delay = Duration::from_millis(250);
                     try_connect_configured_peer(&state, local_udp_port).await
                 } else {
                     None
@@ -397,6 +419,7 @@ async fn try_connect_configured_peer(
         {
             Ok(Ok(session)) => {
                 persist_peers(state, known_peers).await;
+                state.lock().await.last_error = None;
                 return Some(session);
             }
             Ok(Err(NetError::UntrustedPeer {
@@ -406,11 +429,25 @@ async fn try_connect_configured_peer(
             })) => {
                 record_pending_pairing(state, peer_id, public_key, addr).await;
             }
+            Ok(Err(NetError::KeyMismatch { peer_id, .. })) => {
+                let msg = format!(
+                    "Key changed for '{peer_id}' — revoke old key in Peers or click Reset & Re-pair."
+                );
+                eprintln!("handshake with peer '{}' ({addr}) failed: {msg}", peer.name);
+                state.lock().await.last_error = Some(msg);
+            }
             Ok(Err(err)) => {
+                let msg = format!("Could not connect to '{}' ({addr}): {err}", peer.name);
                 eprintln!("handshake with peer '{}' ({addr}) failed: {err}", peer.name);
+                state.lock().await.last_error = Some(msg);
             }
             Err(_) => {
+                let msg = format!(
+                    "Connection to '{}' ({addr}) timed out — check firewall (port {}).",
+                    peer.name, peer.tcp_port
+                );
                 eprintln!("handshake with peer '{}' ({addr}) timed out", peer.name);
+                state.lock().await.last_error = Some(msg);
             }
         }
     }

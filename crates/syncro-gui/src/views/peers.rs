@@ -8,7 +8,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Styled as _, Window, div,
+    Styled as _, Window, div, hsla, px,
 };
 use syncro_config::PeerConfig;
 use syncro_ipc::NearbyPeerInfo;
@@ -73,6 +73,7 @@ pub struct PeersViewProps<'a> {
     pub daemon_online: bool,
     pub discoverable: bool,
     pub show_manual_setup: bool,
+    pub connected_peer: Option<&'a str>,
     pub nearby_peers: &'a [NearbyPeerInfo],
     pub configured_peers: &'a [PeerConfig],
     pub trusted_peers: &'a [String],
@@ -158,97 +159,155 @@ pub fn render_peers<T: 'static>(
         })
         .collect();
 
-    let configured_rows: Vec<_> = props
-        .configured_peers
-        .iter()
-        .map(|peer| {
-            let remove_name = peer.name.clone();
-            let on_remove = callbacks.on_remove_peer;
-            div()
-                .id(ElementId::Name(format!("peer-{}", peer.name).into()))
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .border_1()
-                .border_color(border)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .text_color(fg)
-                                .child(peer.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_fg)
-                                .child(format!("{}:{}", peer.address, peer.tcp_port)),
-                        ),
-                )
-                .child(
-                    Button::new(ElementId::Name(format!("remove-peer-{}", peer.name).into()))
-                        .danger()
-                        .xsmall()
-                        .label(format!("Remove \"{}\"", peer.name))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            on_remove(this, remove_name.clone(), window, cx);
-                        })),
-                )
-        })
-        .collect();
+    let green = hsla(142.0 / 360.0, 0.71, 0.45, 1.0);
+    let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
 
-    let trusted_rows: Vec<_> = props
+    // Build a unified My Devices list combining configured peers and trusted keys.
+    let mut trusted_map: Vec<(String, String)> = props
         .trusted_peers
         .iter()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             Some((parts.next()?.to_owned(), parts.next()?.to_owned()))
         })
-        .map(|(peer_id, key_hex)| {
-            let remove_id = peer_id.clone();
-            let on_revoke = callbacks.on_revoke_peer;
+        .collect();
+
+    let mut device_rows: Vec<_> = Vec::new();
+    for peer in props.configured_peers {
+        let matched_key = trusted_map
+            .iter()
+            .position(|(id, _)| id == &peer.name)
+            .map(|idx| trusted_map.remove(idx).1);
+        let is_connected = props.connected_peer == Some(peer.name.as_str());
+        let (status_label, dot_color) = if is_connected {
+            ("Connected", green)
+        } else if matched_key.is_some() {
+            ("Trusted", theme.primary)
+        } else {
+            ("Unpaired", amber)
+        };
+        let subtitle = match matched_key {
+            Some(ref key) => {
+                let short: String = key.chars().take(12).collect();
+                format!("{}:{} · Key {short}", peer.address, peer.tcp_port)
+            }
+            None => format!("{}:{} · Awaiting SAS pairing", peer.address, peer.tcp_port),
+        };
+        let forget_name = peer.name.clone();
+        let forget_revoke_name = peer.name.clone();
+        let has_key = matched_key.is_some();
+        let on_remove = callbacks.on_remove_peer;
+        let on_revoke = callbacks.on_revoke_peer;
+
+        device_rows.push(
             div()
-                .id(ElementId::Name(format!("trusted-{peer_id}").into()))
+                .id(ElementId::Name(format!("device-{}", peer.name).into()))
                 .px_3()
-                .py_2()
+                .py_2p5()
                 .rounded_md()
                 .border_1()
-                .border_color(border)
+                .border_color(if is_connected { green.opacity(0.6) } else { border })
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_2()
+                .gap_3()
                 .child(
                     div()
                         .flex()
                         .flex_col()
+                        .gap_0p5()
                         .child(
                             div()
-                                .text_sm()
-                                .font_medium()
-                                .text_color(fg)
-                                .child(peer_id.clone()),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(fg)
+                                        .child(peer.name.clone()),
+                                )
+                                .child(div().text_xs().text_color(dot_color).child(status_label)),
                         )
-                        .child(div().text_xs().text_color(muted_fg).child(key_hex)),
+                        .child(div().text_xs().text_color(muted_fg).child(subtitle)),
                 )
                 .child(
-                    Button::new(ElementId::Name(format!("untrust-{peer_id}").into()))
+                    Button::new(ElementId::Name(format!("forget-{}", peer.name).into()))
                         .outline()
                         .xsmall()
-                        .label("Revoke")
+                        .label("Forget")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if has_key {
+                                on_revoke(this, forget_revoke_name.clone(), window, cx);
+                            }
+                            on_remove(this, forget_name.clone(), window, cx);
+                        })),
+                ),
+        );
+    }
+
+    for (peer_id, key_hex) in trusted_map {
+        let is_connected = props.connected_peer == Some(peer_id.as_str());
+        let (status_label, dot_color) = if is_connected {
+            ("Connected", green)
+        } else {
+            ("Trusted", theme.primary)
+        };
+        let short: String = key_hex.chars().take(12).collect();
+        let remove_id = peer_id.clone();
+        let on_revoke = callbacks.on_revoke_peer;
+        device_rows.push(
+            div()
+                .id(ElementId::Name(format!("device-key-{peer_id}").into()))
+                .px_3()
+                .py_2p5()
+                .rounded_md()
+                .border_1()
+                .border_color(if is_connected { green.opacity(0.6) } else { border })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .text_color(fg)
+                                        .child(peer_id.clone()),
+                                )
+                                .child(div().text_xs().text_color(dot_color).child(status_label)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(format!("Key {short}")),
+                        ),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("forget-key-{peer_id}").into()))
+                        .outline()
+                        .xsmall()
+                        .label("Forget")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             on_revoke(this, remove_id.clone(), window, cx);
                         })),
-                )
-        })
-        .collect();
+                ),
+        );
+    }
 
     let on_toggle_discoverable = callbacks.on_toggle_discoverable;
     let on_toggle_manual = callbacks.on_toggle_manual;
@@ -361,14 +420,14 @@ pub fn render_peers<T: 'static>(
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
-                                .child("Configured Peers"),
+                                .child("My Devices"),
                         )
                         .child(
                             Button::new("toggle-manual-setup")
                                 .ghost()
                                 .xsmall()
                                 .label(if props.show_manual_setup {
-                                    "Hide manual setup"
+                                    "Hide Advanced"
                                 } else {
                                     "Add by IP / Advanced…"
                                 })
@@ -377,44 +436,20 @@ pub fn render_peers<T: 'static>(
                                 })),
                         ),
                 )
-                .child(if configured_rows.is_empty() {
+                .child(if device_rows.is_empty() {
                     div()
                         .text_sm()
                         .text_color(muted_fg)
-                        .child("No peers paired yet. Click Pair on a nearby device above.")
+                        .child("No paired devices yet. Click Pair on a nearby device above.")
                         .into_any_element()
                 } else {
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .children(configured_rows)
+                        .children(device_rows)
                         .into_any_element()
                 }),
         )
         .child(manual_section)
-        .child(
-            card_container(cx)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(fg)
-                        .child("Trusted Keys (SSH-style TOFU)"),
-                )
-                .child(if trusted_rows.is_empty() {
-                    div()
-                        .text_sm()
-                        .text_color(muted_fg)
-                        .child("No trusted keys stored yet.")
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(trusted_rows)
-                        .into_any_element()
-                }),
-        )
 }

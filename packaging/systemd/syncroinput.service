@@ -1,6 +1,6 @@
 [Unit]
 Description=SyncroInput low-latency peer-to-peer software KVM daemon
-After=network-online.target
+After=graphical-session.target network-online.target
 Wants=network-online.target
 
 [Service]

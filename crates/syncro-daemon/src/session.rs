@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -98,6 +99,7 @@ pub async fn run_session(
     let mut clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
     let clipboard_tracker = Arc::new(Mutex::new(ClipboardTracker::default()));
     let mut clipboard_reassembler = ClipboardReassembler::default();
+    let mut pending_clipboard_chunks: VecDeque<Message> = VecDeque::new();
     let mut next_clipboard_transfer_id: u32 = 1;
     let (clipboard_out_tx, mut clipboard_out_rx) = mpsc::channel::<ClipboardPayload>(8);
     let clipboard_task = if clipboard_backend.tool().is_some() {
@@ -199,38 +201,7 @@ pub async fn run_session(
             ));
         }
         tokio::select! {
-            changed = config_changed_rx.changed() => {
-                if changed.is_ok() {
-                    let guard = state.lock().await;
-                    edge_switch_enabled = guard.config.input.edge_switch_enabled;
-                    peer_position = find_peer_position(&guard.config, &peer_name);
-                    local_role = guard.config.role;
-                    clipboard_enabled = guard.config.clipboard.enabled;
-                    clipboard_max_bytes = effective_max_bytes(guard.config.clipboard.max_bytes);
-                    drop(guard);
-
-                    send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
-                    return_edge = RelativeEdgeDetector::edge_for_position(peer_position);
-                    if let Some(barrier) = wl_barrier.as_ref() {
-                        barrier.set_edge(desired_barrier_edge(
-                            sm.state(),
-                            edge_switch_enabled,
-                            local_role,
-                            send_edge,
-                            return_edge,
-                        ));
-                    }
-                    clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
-
-                    let _ = session
-                        .tcp
-                        .send(&Message::LayoutSync {
-                            peer_position: peer_position.to_wire_byte(),
-                            sender_role: local_role.to_wire_byte(),
-                        })
-                        .await;
-                }
-            }
+            biased;
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     let _ = session.tcp.send(&Message::Disconnect {
@@ -238,81 +209,6 @@ pub async fn run_session(
                     }).await;
                     break;
                 }
-            }
-            _ = heartbeat_tick.tick() => {
-                let now = started_at.elapsed();
-                let ts_ms = now.as_millis() as u64;
-                if let Err(err) = session.tcp.send(&Message::Heartbeat { timestamp_ms: ts_ms }).await {
-                    eprintln!("heartbeat send failed for '{peer_name}': {err}");
-                    break;
-                }
-                let actions = sm.check_heartbeat(now);
-                execute_actions(
-                    actions,
-                    &mut session,
-                    &mut virtual_dev,
-                    grab_tx,
-                    &state,
-                    sm.state(),
-                ).await;
-            }
-            Some(payload) = clipboard_out_rx.recv(), if clipboard_active => {
-                let byte_len = payload.data.len() as u32;
-                let offer = Message::ClipboardOffer {
-                    mime_type: payload.mime_type.clone(),
-                    byte_len,
-                };
-                if let Err(err) = session.tcp.send(&offer).await {
-                    eprintln!("failed sending clipboard offer to '{peer_name}': {err}");
-                    break;
-                }
-                if payload.data.len() <= CLIPBOARD_CHUNK_SIZE {
-                    let data_msg = Message::ClipboardData {
-                        mime_type: payload.mime_type,
-                        data: payload.data,
-                    };
-                    if let Err(err) = session.tcp.send(&data_msg).await {
-                        eprintln!("failed sending clipboard data to '{peer_name}': {err}");
-                        break;
-                    }
-                } else {
-                    let transfer_id = next_clipboard_transfer_id;
-                    next_clipboard_transfer_id = next_clipboard_transfer_id.wrapping_add(1).max(1);
-                    let total_len = payload.data.len() as u32;
-                    let mut send_failed = false;
-                    for (idx, chunk) in payload.data.chunks(CLIPBOARD_CHUNK_SIZE).enumerate() {
-                        let chunk_msg = Message::ClipboardChunk {
-                            transfer_id,
-                            offset: (idx * CLIPBOARD_CHUNK_SIZE) as u32,
-                            total_len,
-                            mime_type: payload.mime_type.clone(),
-                            data: chunk.to_vec(),
-                        };
-                        if let Err(err) = session.tcp.send(&chunk_msg).await {
-                            eprintln!("failed sending clipboard chunk to '{peer_name}': {err}");
-                            send_failed = true;
-                            break;
-                        }
-                    }
-                    if send_failed {
-                        break;
-                    }
-                }
-            }
-            _ = motion_flush_tick.tick(), if pending_out_dx != 0 || pending_out_dy != 0 => {
-                if sm.state() == ControlState::Sending {
-                    let event = InputEvent::MouseMotion {
-                        dx: pending_out_dx,
-                        dy: pending_out_dy,
-                    };
-                    if let Err(err) = udp.send_motion(event).await {
-                        eprintln!("failed forwarding coalesced motion to '{peer_name}': {err}");
-                        break;
-                    }
-                    last_motion_sent_at = Instant::now();
-                }
-                pending_out_dx = 0;
-                pending_out_dy = 0;
             }
             Some(wl_edge) = async {
                 match wl_edge_rx.as_mut() {
@@ -349,6 +245,113 @@ pub async fn run_session(
                         ));
                     }
                 }
+            }
+            changed = config_changed_rx.changed() => {
+                if changed.is_ok() {
+                    let guard = state.lock().await;
+                    edge_switch_enabled = guard.config.input.edge_switch_enabled;
+                    peer_position = find_peer_position(&guard.config, &peer_name);
+                    local_role = guard.config.role;
+                    clipboard_enabled = guard.config.clipboard.enabled;
+                    clipboard_max_bytes = effective_max_bytes(guard.config.clipboard.max_bytes);
+                    drop(guard);
+
+                    send_edge = RelativeEdgeDetector::edge_for_position(peer_position);
+                    return_edge = RelativeEdgeDetector::edge_for_position(peer_position);
+                    if let Some(barrier) = wl_barrier.as_ref() {
+                        barrier.set_edge(desired_barrier_edge(
+                            sm.state(),
+                            edge_switch_enabled,
+                            local_role,
+                            send_edge,
+                            return_edge,
+                        ));
+                    }
+                    clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
+
+                    let _ = session
+                        .tcp
+                        .send(&Message::LayoutSync {
+                            peer_position: peer_position.to_wire_byte(),
+                            sender_role: local_role.to_wire_byte(),
+                        })
+                        .await;
+                }
+            }
+            _ = heartbeat_tick.tick() => {
+                let now = started_at.elapsed();
+                let ts_ms = now.as_millis() as u64;
+                if let Err(err) = session.tcp.send(&Message::Heartbeat { timestamp_ms: ts_ms }).await {
+                    eprintln!("heartbeat send failed for '{peer_name}': {err}");
+                    break;
+                }
+                let actions = sm.check_heartbeat(now);
+                execute_actions(
+                    actions,
+                    &mut session,
+                    &mut virtual_dev,
+                    grab_tx,
+                    &state,
+                    sm.state(),
+                ).await;
+            }
+            Some(payload) = clipboard_out_rx.recv(), if clipboard_active && pending_clipboard_chunks.is_empty() => {
+                let byte_len = payload.data.len() as u32;
+                let offer = Message::ClipboardOffer {
+                    mime_type: payload.mime_type.clone(),
+                    byte_len,
+                };
+                if let Err(err) = session.tcp.send(&offer).await {
+                    eprintln!("failed sending clipboard offer to '{peer_name}': {err}");
+                    break;
+                }
+                if payload.data.len() <= CLIPBOARD_CHUNK_SIZE {
+                    let data_msg = Message::ClipboardData {
+                        mime_type: payload.mime_type,
+                        data: payload.data,
+                    };
+                    if let Err(err) = session.tcp.send(&data_msg).await {
+                        eprintln!("failed sending clipboard data to '{peer_name}': {err}");
+                        break;
+                    }
+                } else {
+                    let transfer_id = next_clipboard_transfer_id;
+                    next_clipboard_transfer_id = next_clipboard_transfer_id.wrapping_add(1).max(1);
+                    let total_len = payload.data.len() as u32;
+                    for (idx, chunk) in payload.data.chunks(CLIPBOARD_CHUNK_SIZE).enumerate() {
+                        pending_clipboard_chunks.push_back(Message::ClipboardChunk {
+                            transfer_id,
+                            offset: (idx * CLIPBOARD_CHUNK_SIZE) as u32,
+                            total_len,
+                            mime_type: payload.mime_type.clone(),
+                            data: chunk.to_vec(),
+                        });
+                    }
+                }
+            }
+            // Send at most one image chunk per iteration so input and heartbeats stay prioritized.
+            _ = async {}, if !pending_clipboard_chunks.is_empty() => {
+                if let Some(chunk_msg) = pending_clipboard_chunks.pop_front()
+                    && let Err(err) = session.tcp.send(&chunk_msg).await
+                {
+                    eprintln!("failed sending clipboard chunk to '{peer_name}': {err}");
+                    break;
+                }
+            }
+            _ = motion_flush_tick.tick(), if pending_out_dx != 0 || pending_out_dy != 0 => {
+                if sm.state() == ControlState::Sending {
+                    let event = InputEvent::MouseMotion {
+                        dx: pending_out_dx,
+                        dy: pending_out_dy,
+                    };
+                    if let Err(err) = udp.send_motion(event).await {
+                        eprintln!("failed forwarding coalesced motion to '{peer_name}': {err}");
+                        break;
+                    }
+                    last_motion_sent_at = Instant::now();
+                }
+                pending_out_dx = 0;
+                pending_out_dy = 0;
             }
             Some(local_ev) = local_input_rx.recv() => {
                 let now = started_at.elapsed();
