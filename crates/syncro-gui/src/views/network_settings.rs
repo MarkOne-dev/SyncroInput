@@ -1,11 +1,12 @@
-use gpui_kit::base::Disableable as _;
+use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::{
+    ActiveTheme, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     form::{Field, Form},
     input::{Input, InputState},
     switch::Switch,
 };
-use gpui_kit::{Context, Entity, IntoElement, ParentElement as _, Window};
+use gpui_kit::{Context, Entity, IntoElement, ParentElement as _, Styled as _, Window, div};
 use syncro_config::AppConfig;
 
 use crate::components::card_container;
@@ -109,15 +110,26 @@ impl NetworkSettingsState {
     }
 }
 
-/// Renders the Network & Security configuration form.
+/// Renders the Network & Security configuration form along with local node identity details.
+#[allow(clippy::too_many_arguments)]
 pub fn render_network_settings<T: 'static>(
     daemon_online: bool,
+    node_name: &str,
+    fingerprint: &str,
+    socket_path: String,
     state: &NetworkSettingsState,
     cx: &mut Context<T>,
+    on_copy_fingerprint: impl Fn(&mut T, String, &mut Context<T>) + 'static,
     on_toggle_tofu: impl Fn(&mut T, bool, &mut Context<T>) + 'static,
     on_save: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> impl IntoElement {
-    card_container(cx).child(
+    let theme = cx.theme();
+    let fg = theme.foreground;
+    let muted_fg = theme.muted_foreground;
+    let fp_owned = fingerprint.to_owned();
+    let fp_for_copy = fp_owned.clone();
+
+    let form_card = card_container(cx).child(
         Form::new()
             .child(
                 Field::new()
@@ -168,5 +180,63 @@ pub fn render_network_settings<T: 'static>(
                         on_save(this, window, cx);
                     })),
             ),
-    )
+    );
+
+    let identity_card = card_container(cx)
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(fg)
+                .child("Local Node Identity"),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .text_sm()
+                .child(div().text_color(muted_fg).child("Node Name"))
+                .child(div().text_color(fg).child(node_name.to_owned())),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .child(div().text_color(muted_fg).child("SHA-256 Fingerprint"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_xs().text_color(fg).child(fp_owned))
+                        .child(
+                            Button::new("copy-fingerprint")
+                                .outline()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .label("Copy")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    on_copy_fingerprint(this, fp_for_copy.clone(), cx);
+                                })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .text_sm()
+                .child(div().text_color(muted_fg).child("IPC Socket"))
+                .child(div().text_xs().text_color(muted_fg).child(socket_path)),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(form_card)
+        .child(identity_card)
 }

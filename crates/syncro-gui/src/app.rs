@@ -37,6 +37,7 @@ pub struct SyncroApp {
     pub(crate) discoverable: bool,
     pub(crate) pending_pairing: Option<PendingPairingInfo>,
     pub(crate) radar_phase: f32,
+    pub(crate) show_radar_when_connected: bool,
     pub(crate) show_manual_peer_setup: bool,
 
     pub(crate) peers_form: PeersFormState,
@@ -64,6 +65,7 @@ impl SyncroApp {
             discoverable: true,
             pending_pairing: None,
             radar_phase: 0.0,
+            show_radar_when_connected: false,
             show_manual_peer_setup: false,
 
             peers_form: PeersFormState::new(window, cx),
@@ -99,11 +101,16 @@ impl SyncroApp {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(25))
                     .await;
                 let keep_running = this.update_in(cx, |app, _, cx| {
-                    if app.section == NavSection::Overview && app.discoverable {
-                        app.radar_phase = (app.radar_phase + 0.012).rem_euclid(1.0);
+                    let radar_visible =
+                        app.connected_peer.is_none() || app.show_radar_when_connected;
+                    let control_active = app.control_state != "idle";
+                    if app.section == NavSection::Overview
+                        && ((radar_visible && app.discoverable) || control_active)
+                    {
+                        app.radar_phase = (app.radar_phase + 0.008).rem_euclid(1.0);
                         cx.notify();
                     }
                 });
@@ -145,22 +152,28 @@ impl Render for SyncroApp {
                             .first()
                             .map(|p| (p.name.as_str(), p.position))
                     });
+                let radar_collapsed =
+                    self.connected_peer.is_some() && !self.show_radar_when_connected;
                 let props = OverviewProps {
                     node_name: &self.status_node_name,
-                    fingerprint: &self.identity_fingerprint,
-                    socket_path: self.socket_path.display().to_string(),
                     connected_peer: self.connected_peer.as_deref(),
                     layout_peer,
                     local_role: self.config.role,
                     control_state: &control_state,
+                    panic_hotkey: &self.config.input.panic_hotkey,
                     daemon_online,
                     discoverable: self.discoverable,
+                    radar_collapsed,
                     scan_phase: self.radar_phase,
                     nearby_peers: &self.nearby_peers,
                 };
                 let callbacks = OverviewCallbacks::<Self> {
                     on_toggle_discoverable: |app, enabled, window, cx| {
                         app.set_discoverable(enabled, window, cx);
+                    },
+                    on_toggle_radar: |app, cx| {
+                        app.show_radar_when_connected = !app.show_radar_when_connected;
+                        cx.notify();
                     },
                     on_pair_nearby: |app, peer, window, cx| {
                         app.pair_nearby_peer(peer, window, cx);
@@ -170,12 +183,6 @@ impl Render for SyncroApp {
                     },
                     on_change_role: |app, role, window, cx| {
                         app.set_node_role(role, window, cx);
-                    },
-                    on_copy_fingerprint: |app, fingerprint, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(fingerprint));
-                        app.feedback =
-                            Some(Feedback::Info("Fingerprint copied to clipboard.".into()));
-                        cx.notify();
                     },
                     on_switch_control: |app, window, cx| {
                         app.send_action(IpcRequest::SwitchControl, window, cx);
@@ -237,8 +244,17 @@ impl Render for SyncroApp {
             .into_any_element(),
             NavSection::Network => render_network_settings(
                 daemon_online,
+                &self.status_node_name,
+                &self.identity_fingerprint,
+                self.socket_path.display().to_string(),
                 &self.network_form,
                 cx,
+                |app, fingerprint, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(fingerprint));
+                    app.feedback =
+                        Some(Feedback::Info("Fingerprint copied to clipboard.".into()));
+                    cx.notify();
+                },
                 |app, checked, cx| {
                     app.network_form.trust_on_first_use = checked;
                     cx.notify();
