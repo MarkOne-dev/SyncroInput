@@ -208,10 +208,18 @@ impl SyncroApp {
             ..
         } = snapshot.status
         {
+            let previous_peer = self.connected_peer.clone();
             self.status_node_name = node_name;
             self.control_state = state;
-            self.connected_peer = connected_peer;
+            self.connected_peer = connected_peer.clone();
             self.identity_fingerprint = identity_fingerprint;
+            if let Some(peer) = connected_peer
+                && previous_peer.as_deref() != Some(peer.as_str())
+            {
+                self.feedback = Some(Feedback::Info(
+                    format!("Connected to {peer} — encrypted session active.").into(),
+                ));
+            }
         }
 
         if sync_forms {

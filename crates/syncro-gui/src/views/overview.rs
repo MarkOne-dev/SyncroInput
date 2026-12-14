@@ -3,7 +3,7 @@ use gpui_kit::component::{
     ActiveTheme, Sizable as _,
     button::{Button, ButtonVariants as _},
 };
-use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, hsla, px};
 use syncro_config::{NodeRole, PeerPosition};
 use syncro_ipc::NearbyPeerInfo;
 
@@ -45,10 +45,12 @@ pub fn render_overview<T: 'static>(
     let theme = cx.theme();
     let fg = theme.foreground;
     let muted_fg = theme.muted_foreground;
-    let peer_text = props
-        .connected_peer
-        .unwrap_or("No active peer connected")
-        .to_owned();
+    let is_connected = props.connected_peer.is_some();
+    let green = hsla(142.0 / 360.0, 0.71, 0.45, 1.0);
+    let peer_text = match props.connected_peer {
+        Some(peer) => format!("Connected to {peer}"),
+        None => "No active peer connected".to_owned(),
+    };
 
     let on_switch_control = callbacks.on_switch_control;
     let on_manage_peers = callbacks.on_manage_peers;
@@ -100,7 +102,26 @@ pub fn render_overview<T: 'static>(
                         .text_color(fg)
                         .child("Session Control"),
                 )
-                .child(div().text_xs().text_color(muted_fg).child(peer_text)),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .w(px(8.0))
+                                .h(px(8.0))
+                                .rounded_full()
+                                .bg(if is_connected { green } else { muted_fg }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(if is_connected { green } else { muted_fg })
+                                .child(peer_text),
+                        ),
+                ),
         )
         .child(
             div()

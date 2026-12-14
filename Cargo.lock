@@ -6747,6 +6747,8 @@ dependencies = [
  "syncro-net",
  "syncro-protocol",
  "tokio",
+ "wayland-client",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]
