@@ -85,21 +85,37 @@ impl EncryptedUdpChannel {
     pub async fn recv_motion(&self) -> Result<(u64, InputEvent), NetError> {
         let mut buf = [0u8; UDP_RECV_BUF_LEN];
         let (received, _) = self.socket.recv_from(&mut buf).await?;
+        self.decode_motion_datagram(&buf[..received])
+    }
+
+    /// Non-blocking attempt to receive another already-queued motion datagram.
+    ///
+    /// Returns `Ok(None)` when no more datagrams are immediately available.
+    pub fn try_recv_motion(&self) -> Result<Option<(u64, InputEvent)>, NetError> {
+        let mut buf = [0u8; UDP_RECV_BUF_LEN];
+        match self.socket.try_recv_from(&mut buf) {
+            Ok((received, _)) => self.decode_motion_datagram(&buf[..received]).map(Some),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(err) => Err(NetError::Io(err)),
+        }
+    }
+
+    fn decode_motion_datagram(&self, bytes: &[u8]) -> Result<(u64, InputEvent), NetError> {
         let min_len = UDP_SEQUENCE_LEN + AEAD_TAG_LEN + 1;
-        if received < min_len {
+        if bytes.len() < min_len {
             return Err(NetError::TruncatedDatagram {
                 expected: min_len,
-                actual: received,
+                actual: bytes.len(),
             });
         }
 
         let mut seq_bytes = [0u8; UDP_SEQUENCE_LEN];
-        seq_bytes.copy_from_slice(&buf[..UDP_SEQUENCE_LEN]);
+        seq_bytes.copy_from_slice(&bytes[..UDP_SEQUENCE_LEN]);
         let seq = u64::from_be_bytes(seq_bytes);
 
-        let plaintext =
-            self.cipher
-                .decrypt(self.recv_channel, seq, &buf[UDP_SEQUENCE_LEN..received])?;
+        let plaintext = self
+            .cipher
+            .decrypt(self.recv_channel, seq, &bytes[UDP_SEQUENCE_LEN..])?;
         let event = InputEvent::decode(&plaintext)?;
         if !event.is_unreliable_eligible() {
             return Err(NetError::UnexpectedUdpEvent);
