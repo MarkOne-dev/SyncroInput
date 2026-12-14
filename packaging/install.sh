@@ -54,13 +54,19 @@ sudo install -Dm644 "${SCRIPT_DIR}/udev/99-syncroinput.rules" /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 
+NEEDS_RELOGIN=false
 if [[ -n "${TARGET_USER}" && "${TARGET_USER}" != "root" ]]; then
   if ! getent group input >/dev/null 2>&1; then
     echo "Creating 'input' system group..."
     sudo groupadd --system input
   fi
-  echo "Adding user '${TARGET_USER}' to the 'input' group..."
-  sudo usermod -aG input "${TARGET_USER}"
+  if id -nG "${TARGET_USER}" 2>/dev/null | tr ' ' '\n' | grep -qx "input"; then
+    echo "User '${TARGET_USER}' is already in the 'input' group."
+  else
+    echo "Adding user '${TARGET_USER}' to the 'input' group..."
+    sudo usermod -aG input "${TARGET_USER}"
+    NEEDS_RELOGIN=true
+  fi
 fi
 
 echo "Installing systemd user service unit..."
@@ -118,13 +124,31 @@ elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 
   fi
 fi
 
-cat <<'EOF'
+echo "Enabling syncroinput.service..."
+if command -v systemctl >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user enable syncroinput.service >/dev/null 2>&1 || true
+  if [[ "${NEEDS_RELOGIN}" == false ]]; then
+    echo "Restarting syncroinput.service..."
+    systemctl --user restart syncroinput.service >/dev/null 2>&1 || true
+  fi
+fi
 
-SyncroInput installation complete!
+echo ""
+echo "SyncroInput installation complete!"
+echo ""
 
-Next steps:
-  1. Log out and log back in (or reboot) so the 'input' group permission takes effect.
-  2. Enable and start the background daemon:
-       systemctl --user enable --now syncroinput.service
-  3. Open "SyncroInput" from your application menu (or run `syncro-gui`).
-EOF
+if [[ "${NEEDS_RELOGIN}" == true ]]; then
+  echo "Note: '${TARGET_USER}' was just added to the 'input' group."
+  echo "Log out and log back in (or reboot) so the permission takes effect."
+  echo "The daemon is already enabled and will start automatically on next login."
+  if [[ -t 0 ]]; then
+    read -r -p "Reboot now to apply 'input' group permissions? [y/N] " reboot_reply
+    if [[ "${reboot_reply}" =~ ^[Yy]$ ]]; then
+      sudo reboot
+    fi
+  fi
+else
+  echo "The background daemon is enabled and running."
+  echo "Open \"SyncroInput\" from your application menu (or run \`syncro-gui\`)."
+fi
