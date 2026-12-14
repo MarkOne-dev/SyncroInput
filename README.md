@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/MarkOne-dev/SyncroInput/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/MarkOne-dev/SyncroInput?label=download&color=brightgreen" /></a>
   <a href="LICENSE-MIT"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" /></a>
   <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-Linux-informational.svg" />
   <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-orange.svg" />
@@ -59,9 +60,9 @@ crates/
 
 ## Installation
 
-### Option 1: Install from a prebuilt GitHub Release
+### Option 1: Install from the latest GitHub Release (recommended)
 
-Download and extract the latest `syncroinput-v*-x86_64-linux.tar.gz` from [Releases](https://github.com/MarkOne-dev/SyncroInput/releases), verify its checksum, and run the installer with `--skip-build`:
+Download the prebuilt **distro-agnostic** `x86_64` Linux archive (`syncroinput-v*-x86_64-linux.tar.gz`) and its `.sha256` checksum from the **[Latest Release](https://github.com/MarkOne-dev/SyncroInput/releases/latest)** (works on Arch/CachyOS, Ubuntu/Debian, Fedora, openSUSE, and other `systemd`-based Linux distros):
 
 ```bash
 sha256sum -c syncroinput-v*-x86_64-linux.tar.gz.sha256

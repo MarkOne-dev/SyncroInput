@@ -13,7 +13,10 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::time::interval;
 
-use crate::clipboard::{ClipboardTracker, SystemClipboardBackend, effective_max_bytes};
+use crate::clipboard::{
+    CLIPBOARD_CHUNK_SIZE, ClipboardReassembler, ClipboardTracker, SystemClipboardBackend,
+    effective_max_bytes,
+};
 use crate::edge::RelativeEdgeDetector;
 use crate::input_loop::LocalInputEvent;
 use crate::ipc_server::{DaemonState, SessionCommand};
@@ -94,6 +97,8 @@ pub async fn run_session(
     let clipboard_backend = SystemClipboardBackend::detect();
     let mut clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
     let clipboard_tracker = Arc::new(Mutex::new(ClipboardTracker::default()));
+    let mut clipboard_reassembler = ClipboardReassembler::default();
+    let mut next_clipboard_transfer_id: u32 = 1;
     let (clipboard_out_tx, mut clipboard_out_rx) = mpsc::channel::<ClipboardPayload>(8);
     let clipboard_task = if clipboard_backend.tool().is_some() {
         if clipboard_active {
@@ -257,17 +262,41 @@ pub async fn run_session(
                     mime_type: payload.mime_type.clone(),
                     byte_len,
                 };
-                let data_msg = Message::ClipboardData {
-                    mime_type: payload.mime_type,
-                    data: payload.data,
-                };
                 if let Err(err) = session.tcp.send(&offer).await {
                     eprintln!("failed sending clipboard offer to '{peer_name}': {err}");
                     break;
                 }
-                if let Err(err) = session.tcp.send(&data_msg).await {
-                    eprintln!("failed sending clipboard data to '{peer_name}': {err}");
-                    break;
+                if payload.data.len() <= CLIPBOARD_CHUNK_SIZE {
+                    let data_msg = Message::ClipboardData {
+                        mime_type: payload.mime_type,
+                        data: payload.data,
+                    };
+                    if let Err(err) = session.tcp.send(&data_msg).await {
+                        eprintln!("failed sending clipboard data to '{peer_name}': {err}");
+                        break;
+                    }
+                } else {
+                    let transfer_id = next_clipboard_transfer_id;
+                    next_clipboard_transfer_id = next_clipboard_transfer_id.wrapping_add(1).max(1);
+                    let total_len = payload.data.len() as u32;
+                    let mut send_failed = false;
+                    for (idx, chunk) in payload.data.chunks(CLIPBOARD_CHUNK_SIZE).enumerate() {
+                        let chunk_msg = Message::ClipboardChunk {
+                            transfer_id,
+                            offset: (idx * CLIPBOARD_CHUNK_SIZE) as u32,
+                            total_len,
+                            mime_type: payload.mime_type.clone(),
+                            data: chunk.to_vec(),
+                        };
+                        if let Err(err) = session.tcp.send(&chunk_msg).await {
+                            eprintln!("failed sending clipboard chunk to '{peer_name}': {err}");
+                            send_failed = true;
+                            break;
+                        }
+                    }
+                    if send_failed {
+                        break;
+                    }
                 }
             }
             _ = motion_flush_tick.tick(), if pending_out_dx != 0 || pending_out_dy != 0 => {
@@ -455,6 +484,38 @@ pub async fn run_session(
                                     }
                                     Err(err) => {
                                         eprintln!("clipboard write task failed: {err}");
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    Message::ClipboardChunk {
+                        transfer_id,
+                        offset,
+                        total_len,
+                        mime_type,
+                        data,
+                    } => {
+                        if clipboard_active
+                            && let Some(payload) = clipboard_reassembler.push_chunk(
+                                transfer_id,
+                                offset,
+                                total_len,
+                                &mime_type,
+                                &data,
+                                clipboard_max_bytes,
+                            )
+                            && clipboard_tracker.lock().await.record_if_changed(&payload.data)
+                        {
+                            let mut writer = clipboard_backend.clone();
+                            tokio::spawn(async move {
+                                match tokio::task::spawn_blocking(move || writer.write(&payload)).await {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(err)) => {
+                                        eprintln!("failed writing chunked clipboard payload: {err}");
+                                    }
+                                    Err(err) => {
+                                        eprintln!("clipboard chunk write task failed: {err}");
                                     }
                                 }
                             });

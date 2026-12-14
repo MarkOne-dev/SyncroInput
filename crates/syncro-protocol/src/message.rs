@@ -65,6 +65,19 @@ pub enum Message {
         /// Sender node role (`0=Auto, 1=Primary, 2=Secondary`).
         sender_role: u8,
     },
+    /// Chunk of a large clipboard payload (e.g., PNG/JPEG/WebP images).
+    ClipboardChunk {
+        /// Monotonically increasing transfer identifier.
+        transfer_id: u32,
+        /// Byte offset of `data` within the full payload.
+        offset: u32,
+        /// Total expected length of the full payload in bytes.
+        total_len: u32,
+        /// MIME type of the clipboard content.
+        mime_type: String,
+        /// Raw chunk bytes.
+        data: Vec<u8>,
+    },
     /// Graceful session termination signal.
     Disconnect {
         /// Optional human-readable disconnect reason.
@@ -87,6 +100,7 @@ impl Message {
             Self::ClipboardOffer { .. } => MessageType::ClipboardOffer,
             Self::ClipboardData { .. } => MessageType::ClipboardData,
             Self::LayoutSync { .. } => MessageType::LayoutSync,
+            Self::ClipboardChunk { .. } => MessageType::ClipboardChunk,
             Self::Disconnect { .. } => MessageType::Disconnect,
         }
     }
@@ -170,6 +184,24 @@ impl Message {
             } => {
                 out.push(*peer_position);
                 out.push(*sender_role);
+            }
+            Self::ClipboardChunk {
+                transfer_id,
+                offset,
+                total_len,
+                mime_type,
+                data,
+            } => {
+                out.extend_from_slice(&transfer_id.to_be_bytes());
+                out.extend_from_slice(&offset.to_be_bytes());
+                out.extend_from_slice(&total_len.to_be_bytes());
+                encode_str_u16(out, mime_type)?;
+                let len = u32::try_from(data.len()).map_err(|_| ProtocolError::PayloadTooLarge {
+                    len: data.len(),
+                    max: MAX_PAYLOAD_LEN,
+                })?;
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend_from_slice(data);
             }
             Self::Disconnect { reason } => {
                 encode_str_u16(out, reason)?;
@@ -271,6 +303,44 @@ impl Message {
                 Ok(Self::LayoutSync {
                     peer_position: payload[0],
                     sender_role: payload[1],
+                })
+            }
+            MessageType::ClipboardChunk => {
+                if payload.len() < 12 {
+                    return Err(ProtocolError::UnexpectedEof {
+                        expected: 12,
+                        actual: payload.len(),
+                    });
+                }
+                let transfer_id = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let offset = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                let total_len = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]);
+                let (mime_type, rest) = decode_str_u16(&payload[12..], "mime_type")?;
+                if rest.len() < 4 {
+                    return Err(ProtocolError::UnexpectedEof {
+                        expected: 4,
+                        actual: rest.len(),
+                    });
+                }
+                let data_len = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+                let data_bytes = &rest[4..];
+                if data_bytes.len() < data_len {
+                    return Err(ProtocolError::UnexpectedEof {
+                        expected: data_len,
+                        actual: data_bytes.len(),
+                    });
+                }
+                if data_bytes.len() > data_len {
+                    return Err(ProtocolError::TrailingBytes {
+                        count: data_bytes.len() - data_len,
+                    });
+                }
+                Ok(Self::ClipboardChunk {
+                    transfer_id,
+                    offset,
+                    total_len,
+                    mime_type,
+                    data: data_bytes.to_vec(),
                 })
             }
             MessageType::Disconnect => {
