@@ -199,6 +199,13 @@ fn message_frame_round_trip_covers_all_variants() {
             peer_position: 1,
             sender_role: 1,
         },
+        Message::ClipboardChunk {
+            transfer_id: 42,
+            offset: 64,
+            total_len: 128,
+            mime_type: "image/png".to_owned(),
+            data: vec![0x89, 0x50, 0x4E, 0x47],
+        },
         Message::Disconnect {
             reason: "shutting down".to_owned(),
         },
