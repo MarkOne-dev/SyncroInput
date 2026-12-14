@@ -11,6 +11,8 @@
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -47,18 +49,55 @@ impl WaylandEdgeBarrier {
     }
 }
 
+/// Discovers the active Wayland socket name (e.g., `"wayland-1"`).
+///
+/// Checks `WAYLAND_DISPLAY` first, then scans `$XDG_RUNTIME_DIR` for live
+/// `wayland-*` sockets (ignoring `.lock` files) so `syncrod` works even when
+/// `systemd --user` starts before the compositor exports environment variables.
+pub fn discover_wayland_display() -> Option<String> {
+    if let Ok(val) = std::env::var("WAYLAND_DISPLAY") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+    let entries = std::fs::read_dir(&runtime_dir).ok()?;
+    let names = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok());
+    pick_wayland_socket_name(names)
+}
+
+fn pick_wayland_socket_name(names: impl Iterator<Item = String>) -> Option<String> {
+    let mut candidates: Vec<String> = names
+        .filter(|name| name.starts_with("wayland-") && !name.ends_with(".lock"))
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
+}
+
+fn connect_wayland() -> Option<Connection> {
+    if let Ok(conn) = Connection::connect_to_env() {
+        return Some(conn);
+    }
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+    let name = discover_wayland_display()?;
+    let socket_path = runtime_dir.join(name);
+    let stream = UnixStream::connect(socket_path).ok()?;
+    Connection::from_socket(stream).ok()
+}
+
 /// Attempts to spawn a Wayland `wlr-layer-shell` 1 px edge barrier.
 ///
-/// Returns `Some((barrier, rx))` when `WAYLAND_DISPLAY` is active and the
+/// Returns `Some((barrier, rx))` when a Wayland session is available and the
 /// compositor supports `zwlr_layer_shell_v1`, or `None` otherwise so the
 /// daemon can fall back to [`crate::edge::RelativeEdgeDetector`].
 pub fn spawn_wayland_edge_barrier(
     initial_edge: Option<ScreenEdge>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Option<(WaylandEdgeBarrier, mpsc::Receiver<ScreenEdge>)> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
-        return None;
-    }
+    discover_wayland_display()?;
 
     let rt_handle = tokio::runtime::Handle::current();
     let (edge_tx, mut edge_rx) = watch::channel(initial_edge);
@@ -68,7 +107,7 @@ pub fn spawn_wayland_edge_barrier(
     let spawned = thread::Builder::new()
         .name("syncrod-wl-edge".to_owned())
         .spawn(move || {
-            let Ok(conn) = Connection::connect_to_env() else {
+            let Some(conn) = connect_wayland() else {
                 let _ = ready_tx.send(None);
                 return;
             };
@@ -535,5 +574,25 @@ impl Dispatch<zwlr_layer_shell_v1::ZwlrLayerShellV1, ()> for BarrierState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_first_non_lock_wayland_socket() {
+        let names = vec![
+            "wayland-0.lock".to_owned(),
+            "wayland-1.lock".to_owned(),
+            "wayland-1".to_owned(),
+            "wayland-0".to_owned(),
+            "syncroinput.sock".to_owned(),
+        ];
+        assert_eq!(
+            pick_wayland_socket_name(names.into_iter()),
+            Some("wayland-0".to_owned())
+        );
     }
 }
