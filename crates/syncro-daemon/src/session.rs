@@ -85,7 +85,7 @@ pub async fn run_session(
     };
     let initial_barrier_edge =
         desired_barrier_edge(ControlState::Idle, edge_switch_enabled, local_role, send_edge, return_edge);
-    let (wl_barrier, mut wl_edge_rx) =
+    let (mut wl_barrier, mut wl_edge_rx) =
         match spawn_wayland_edge_barrier(initial_barrier_edge, shutdown_rx.clone()) {
             Some((barrier, rx)) => {
                 println!("native Wayland 1px edge barrier active");
@@ -93,65 +93,36 @@ pub async fn run_session(
             }
             None => (None, None),
         };
-    let use_wl_barrier = wl_barrier.is_some();
+    let mut use_wl_barrier = wl_barrier.is_some();
 
-    let clipboard_backend = SystemClipboardBackend::detect();
+    let mut clipboard_backend = SystemClipboardBackend::detect();
     let mut clipboard_active = clipboard_enabled && clipboard_backend.tool().is_some();
     let clipboard_tracker = Arc::new(Mutex::new(ClipboardTracker::default()));
     let mut clipboard_reassembler = ClipboardReassembler::default();
     let mut pending_clipboard_chunks: VecDeque<Message> = VecDeque::new();
     let mut next_clipboard_transfer_id: u32 = 1;
     let (clipboard_out_tx, mut clipboard_out_rx) = mpsc::channel::<ClipboardPayload>(8);
-    let clipboard_task = if clipboard_backend.tool().is_some() {
+    let mut clipboard_task = if clipboard_backend.tool().is_some() {
         if clipboard_active {
             println!(
                 "clipboard sync active (backend={}, max_bytes={clipboard_max_bytes})",
                 clipboard_backend.backend_name()
             );
         }
-        let reader = clipboard_backend.clone();
-        let tracker = Arc::clone(&clipboard_tracker);
-        let shared_state = Arc::clone(&state);
-        Some(tokio::spawn(async move {
-            // Seed tracker with initial clipboard contents so connecting does not overwrite the peer.
-            let init_reader = reader.clone();
-            if let Ok(Ok(Some(initial))) =
-                tokio::task::spawn_blocking(move || init_reader.read()).await
-            {
-                tracker.lock().await.record_if_changed(&initial.data);
-            }
-
-            let mut tick = interval(Duration::from_millis(500));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tick.tick().await;
-                let (enabled, max_bytes) = {
-                    let guard = shared_state.lock().await;
-                    (
-                        guard.config.clipboard.enabled,
-                        effective_max_bytes(guard.config.clipboard.max_bytes),
-                    )
-                };
-                if !enabled {
-                    continue;
-                }
-                let poll_reader = reader.clone();
-                if let Ok(Ok(Some(payload))) =
-                    tokio::task::spawn_blocking(move || poll_reader.read()).await
-                    && payload.data.len() <= max_bytes
-                    && tracker.lock().await.record_if_changed(&payload.data)
-                    && clipboard_out_tx.send(payload).await.is_err()
-                {
-                    break;
-                }
-            }
-        }))
+        Some(spawn_clipboard_poller(
+            clipboard_backend.clone(),
+            Arc::clone(&clipboard_tracker),
+            Arc::clone(&state),
+            clipboard_out_tx.clone(),
+        ))
     } else {
         if clipboard_enabled {
-            println!("clipboard sync unavailable (no wl-clipboard, xclip, or xsel found)");
+            println!("clipboard sync unavailable (waiting for graphical session)");
         }
         None
     };
+    let mut graphical_retry_tick = interval(Duration::from_secs(3));
+    graphical_retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut udp = session.attach_udp_socket(udp_socket);
     let mut virtual_dev = match VirtualInputDevice::create() {
@@ -276,6 +247,42 @@ pub async fn run_session(
                             sender_role: local_role.to_wire_byte(),
                         })
                         .await;
+                }
+            }
+            _ = graphical_retry_tick.tick(), if wl_barrier.is_none() || clipboard_backend.tool().is_none() => {
+                if wl_barrier.is_none() {
+                    let edge = desired_barrier_edge(
+                        sm.state(),
+                        edge_switch_enabled,
+                        local_role,
+                        send_edge,
+                        return_edge,
+                    );
+                    if let Some((barrier, rx)) =
+                        spawn_wayland_edge_barrier(edge, shutdown_rx.clone())
+                    {
+                        println!("native Wayland 1px edge barrier active");
+                        wl_barrier = Some(barrier);
+                        wl_edge_rx = Some(rx);
+                        use_wl_barrier = true;
+                    }
+                }
+                if clipboard_backend.tool().is_none() {
+                    let detected = SystemClipboardBackend::detect();
+                    if detected.tool().is_some() {
+                        clipboard_backend = detected;
+                        clipboard_active = clipboard_enabled;
+                        println!(
+                            "clipboard sync active (backend={}, max_bytes={clipboard_max_bytes})",
+                            clipboard_backend.backend_name()
+                        );
+                        clipboard_task = Some(spawn_clipboard_poller(
+                            clipboard_backend.clone(),
+                            Arc::clone(&clipboard_tracker),
+                            Arc::clone(&state),
+                            clipboard_out_tx.clone(),
+                        ));
+                    }
                 }
             }
             _ = heartbeat_tick.tick() => {
@@ -636,6 +643,48 @@ pub async fn run_session(
     guard.connected_peer = None;
     guard.control_state = ControlState::Idle;
     println!("session closed with peer '{peer_name}'");
+}
+
+fn spawn_clipboard_poller(
+    reader: SystemClipboardBackend,
+    tracker: Arc<Mutex<ClipboardTracker>>,
+    shared_state: Arc<Mutex<DaemonState>>,
+    clipboard_out_tx: mpsc::Sender<ClipboardPayload>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        // Seed tracker with initial clipboard contents so connecting does not overwrite the peer.
+        let init_reader = reader.clone();
+        if let Ok(Ok(Some(initial))) =
+            tokio::task::spawn_blocking(move || init_reader.read()).await
+        {
+            tracker.lock().await.record_if_changed(&initial.data);
+        }
+
+        let mut tick = interval(Duration::from_millis(500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let (enabled, max_bytes) = {
+                let guard = shared_state.lock().await;
+                (
+                    guard.config.clipboard.enabled,
+                    effective_max_bytes(guard.config.clipboard.max_bytes),
+                )
+            };
+            if !enabled {
+                continue;
+            }
+            let poll_reader = reader.clone();
+            if let Ok(Ok(Some(payload))) =
+                tokio::task::spawn_blocking(move || poll_reader.read()).await
+                && payload.data.len() <= max_bytes
+                && tracker.lock().await.record_if_changed(&payload.data)
+                && clipboard_out_tx.send(payload).await.is_err()
+            {
+                break;
+            }
+        }
+    })
 }
 
 fn inward_nudge(edge: ScreenEdge) -> (i32, i32) {
