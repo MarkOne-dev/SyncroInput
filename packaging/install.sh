@@ -124,12 +124,14 @@ elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 
   fi
 fi
 
-echo "Enabling syncroinput.service..."
+echo "Reloading systemd user units..."
 if command -v systemctl >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
   systemctl --user daemon-reload >/dev/null 2>&1 || true
-  systemctl --user enable syncroinput.service >/dev/null 2>&1 || true
-  if [[ "${NEEDS_RELOGIN}" == false ]]; then
-    echo "Restarting syncroinput.service..."
+  # Keep syncrod on-demand (started automatically when launching syncro-gui),
+  # and disable legacy boot autostart if an older version enabled it.
+  systemctl --user disable syncroinput.service >/dev/null 2>&1 || true
+  if [[ "${NEEDS_RELOGIN}" == false ]] && systemctl --user is-active --quiet syncroinput.service 2>/dev/null; then
+    echo "Restarting running syncroinput.service..."
     systemctl --user restart syncroinput.service >/dev/null 2>&1 || true
   fi
 fi
@@ -141,7 +143,6 @@ echo ""
 if [[ "${NEEDS_RELOGIN}" == true ]]; then
   echo "Note: '${TARGET_USER}' was just added to the 'input' group."
   echo "Log out and log back in (or reboot) so the permission takes effect."
-  echo "The daemon is already enabled and will start automatically on next login."
   if [[ -t 0 ]]; then
     read -r -p "Reboot now to apply 'input' group permissions? [y/N] " reboot_reply
     if [[ "${reboot_reply}" =~ ^[Yy]$ ]]; then
@@ -149,6 +150,6 @@ if [[ "${NEEDS_RELOGIN}" == true ]]; then
     fi
   fi
 else
-  echo "The background daemon is enabled and running."
-  echo "Open \"SyncroInput\" from your application menu (or run \`syncro-gui\`)."
+  echo "Open \"SyncroInput\" from your application menu (or run \`syncro-gui\`);"
+  echo "the background daemon starts automatically when the app opens."
 fi
