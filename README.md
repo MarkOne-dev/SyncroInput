@@ -81,7 +81,7 @@ The installer sets up:
 - Binaries in `/usr/local/bin/` (`syncrod`, `syncro-gui`)
 - `udev` rule in `/etc/udev/rules.d/99-syncroinput.rules` (and reloads `udev`)
 - Membership in the `input` group (prompts to reboot **only** if newly added)
-- `systemd` user unit in `/usr/lib/systemd/user/syncroinput.service` (automatically enabled, and restarted on upgrades)
+- `systemd` user unit in `/usr/lib/systemd/user/syncroinput.service` (started on demand when opening `syncro-gui`, and restarted on upgrades if running)
 - Scalable SVG icon and freedesktop `.desktop` launcher
 - Optional opt-in LAN-only firewall rules for **UFW** or **firewalld**
 
